@@ -73,11 +73,11 @@ pub fn Login() -> Element {
     registering.toggle();
   };
 
-  let title = if *registering.read() { "Create Account" } else { "Log In" };
+  let title: String = if *registering.read() { "Create Account".into() } else { "Log In".into() };
   // Deriving the save-sync key after a successful login/registration takes
   // a hot second on web — the in-flight label makes that pause legible.
-  let submit_label = if *busy.read() {
-    if *registering.read() { "Signing up..." } else { "Logging in..." }
+  let submit_label: String = if *busy.read() {
+    if *registering.read() { "Signing up..." } else { "Logging in..." }.into()
   } else {
     title.clone()
   };

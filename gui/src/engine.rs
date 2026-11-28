@@ -528,19 +528,28 @@ pub fn start_over(content: String) {
 // ── Cloud sync ───────────────────────────────────────────────────────────────
 
 /// Fetch the account's cloud saves (slot → story metadata, decrypted
-/// locally). No-op while signed out; only the newest invocation publishes
-/// its result.
+/// locally) and auto-sync: stories absent on this device — or whose cloud
+/// copy is younger than the local one — are materialized, and the sessions
+/// query is refreshed so they show up on Home. The engine's active session
+/// is never auto-overridden (its state is locally authoritative; the cloud
+/// icon pulls it explicitly). No-op while signed out; only the newest
+/// invocation publishes its result.
 pub fn refresh_saves() {
   if AUTH.read().user.is_none() {
     *SAVES.write() = Query::Empty;
     return;
   }
   let round = SAVES_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+  let active = SESSION.read().value().map(|session| session.id.clone());
   spawn(async move {
-    let res = sync::fetch_cloud_saves().await.map_err(|err| err.to_string());
-    if SAVES_GEN.load(Ordering::Relaxed) == round {
-      SAVES.write().publish(res);
+    let res = sync::fetch_cloud_saves(active).await;
+    if SAVES_GEN.load(Ordering::Relaxed) != round {
+      return;
     }
+    if res.as_ref().ok().is_some_and(|saves| !saves.pulled.is_empty()) {
+      refresh_sessions();
+    }
+    SAVES.write().publish(res.map_err(|err| err.to_string()));
   });
 }
 

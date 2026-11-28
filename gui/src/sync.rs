@@ -141,6 +141,10 @@ pub struct CloudSaves {
   /// When this snapshot was fetched — rendered as "Last synced …".
   pub fetched_at: DateTime<Utc>,
   pub slots: Vec<SlotInfo>,
+  /// Stories this fetch materialized locally: they were absent on this
+  /// device (or their local file was unreadable) or their local copy was
+  /// older than the cloud one.
+  pub pulled: Vec<String>,
 }
 
 impl CloudSaves {
@@ -203,20 +207,34 @@ fn open(blob: &[u8], key: &[u8; KEY_LEN]) -> Result<Vec<u8>, GuiError> {
 }
 
 /// `GET /saves` + download & decrypt every occupied slot into slot→story
-/// metadata. Individual slots that cannot be fetched or decrypted degrade
-/// to `SlotInfo { save: None }` instead of failing the whole fetch.
-pub async fn fetch_cloud_saves() -> Result<CloudSaves, GuiError> {
+/// metadata, auto-syncing on the way: a decrypted story that is absent
+/// locally — or whose cloud copy is younger than the local one — is
+/// written to disk and reported in [`CloudSaves::pulled`]. Pass the engine's
+/// active session id in `skip_pull` to leave its file alone (the engine
+/// owns that state; the cloud icon pulls it explicitly). Individual slots
+/// that cannot be fetched or decrypted degrade to `SlotInfo { save: None }`
+/// instead of failing the whole fetch.
+pub async fn fetch_cloud_saves(skip_pull: Option<String>) -> Result<CloudSaves, GuiError> {
   let key = current_key()?;
   let response = client().list_saves().await?;
 
   let mut slots = Vec::with_capacity(response.saves.len());
+  let mut pulled = Vec::new();
   for SaveMeta { slot, .. } in response.saves {
     let save = match client().save_blob(slot).await {
-      Ok(blob) => decrypt_session(&blob, &key).ok().map(|session| CloudSession {
-        session_id: session.id.clone(),
-        title: session.title.clone(),
-        updated_at: session.updated_at,
-      }),
+      Ok(blob) => match decrypt_session(&blob, &key) {
+        Ok(session) => {
+          if skip_pull.as_ref() != Some(&session.id) && pull_if_newer(&session).await {
+            pulled.push(session.id.clone());
+          }
+          Some(CloudSession {
+            session_id: session.id.clone(),
+            title: session.title.clone(),
+            updated_at: session.updated_at,
+          })
+        }
+        Err(_) => None,
+      },
       Err(_) => None,
     };
     slots.push(SlotInfo { slot, save });
@@ -225,7 +243,21 @@ pub async fn fetch_cloud_saves() -> Result<CloudSaves, GuiError> {
   Ok(CloudSaves {
     fetched_at: Utc::now(),
     slots,
+    pulled,
   })
+}
+
+/// Write the cloud copy to disk when it is the newest state: the session
+/// is materialized when it is absent locally (or the local file is
+/// unreadable, which the pull then self-heals), or when its `updated_at`
+/// beats the local copy's — last-write-wins, keyed on the story's local
+/// modification time. Returns whether anything was written.
+async fn pull_if_newer(cloud: &SessionV2) -> bool {
+  match SessionV2::load_metadata(&cloud.id).await {
+    Ok(local) if cloud.updated_at > local.updated_at => cloud.save().await.is_ok(),
+    Ok(_) => false,
+    Err(_) => cloud.save().await.is_ok(),
+  }
 }
 
 #[cfg(test)]
