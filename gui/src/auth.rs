@@ -16,6 +16,8 @@ use crate::api::{
   client,
 };
 use crate::error::GuiError;
+use crate::state::{Query, SAVES};
+use crate::sync;
 use crate::toast::{Toast, push_toast};
 
 const RANDOM_USERNAME_ADJECTIVES: &[&str] = &[
@@ -103,38 +105,68 @@ pub struct AuthState {
   /// The current refresh token — rotated on every login/refresh and
   /// persisted to disk. Consumed by logout to revoke the session.
   pub refresh_token: Option<String>,
+  /// The derived save-sync key of the signed-in account (see
+  /// [`crate::sync`]). Present only after a login made since the feature
+  /// existed — deriving it requires the password, which is never stored.
+  pub sync_key: Option<[u8; 16]>,
 }
 
-/// The persisted refresh token. `None` clears the stored session.
+/// The persisted session: the refresh token plus the hex of the derived
+/// save-sync key. `#[serde(default)]` keeps pre-sync `auth.json` files
+/// loadable.
 #[derive(Debug, Serialize, Deserialize, Default)]
 struct StoredToken {
   refresh_token: Option<String>,
+  sync_key: Option<String>,
 }
 
 fn token_path() -> Result<std::path::PathBuf, GuiError> {
   Ok(config_dir()?.join("auth.json"))
 }
 
-async fn load_stored_token() -> Option<String> {
+async fn load_stored_auth() -> Option<StoredToken> {
   let path = token_path().ok()?;
-  fs::deserialize::<StoredToken>(&path)
-    .await
-    .ok()?
-    .refresh_token
+  fs::deserialize::<StoredToken>(&path).await.ok()
 }
 
-/// Persist the refresh token (`None` clears the stored session).
+/// The stored (refresh token, sync key) pair — `None` when there is no
+/// stored session.
+async fn load_stored() -> Option<(String, Option<String>)> {
+  let stored = load_stored_auth().await?;
+  Some((stored.refresh_token?, stored.sync_key))
+}
+
+/// Persist the refresh token (`None` clears it), preserving the stored
+/// sync key.
 async fn store_token(token: Option<String>) {
   let Ok(path) = token_path() else { return };
-  if let Err(err) = fs::serialize(
-    &path,
-    &StoredToken {
-      refresh_token: token,
-    },
-  )
-  .await
-  {
+  let mut stored = load_stored_auth().await.unwrap_or_default();
+  stored.refresh_token = token;
+  if let Err(err) = fs::serialize(&path, &stored).await {
     warn!("Failed to persist auth token: {err}");
+  }
+}
+
+/// Persist the sync key as hex (`None` clears it), preserving the stored
+/// refresh token.
+async fn store_sync_key(key: Option<String>) {
+  let Ok(path) = token_path() else { return };
+  let mut stored = load_stored_auth().await.unwrap_or_default();
+  stored.sync_key = key;
+  if let Err(err) = fs::serialize(&path, &stored).await {
+    warn!("Failed to persist the sync key: {err}");
+  }
+}
+
+/// Derive (CPU-bound) and adopt the save-sync key after a successful
+/// login/registration: into the `AUTH` signal and the persisted session.
+async fn adopt_sync_key(created_at: &str, password: &str) {
+  match sync::derive_key_async(created_at.to_string(), password.to_string()).await {
+    Ok(key) => {
+      AUTH.write().sync_key = Some(key);
+      store_sync_key(Some(sync::key_to_hex(&key))).await;
+    }
+    Err(err) => warn!("Failed to derive the sync key: {err}"),
   }
 }
 
@@ -146,10 +178,16 @@ async fn apply_tokens(tokens: &TokenPair) {
   store_token(Some(tokens.refresh_token.clone())).await;
 }
 
-/// Drop all tokens: the client's access token, the stored refresh token.
+/// Drop all tokens: the client's access token, the stored refresh token
+/// and the stored sync key. The cloud-saves query is cleared too — it is
+/// per-account data.
 async fn clear_tokens() {
   client().set_access_token(None);
   store_token(None).await;
+  store_sync_key(None).await;
+  let mut state = AUTH.write();
+  state.sync_key = None;
+  *SAVES.write() = Query::Empty;
 }
 
 /// Rotate the stored refresh token into a fresh pair and apply it to the
@@ -175,7 +213,7 @@ pub async fn restore() {
   if AUTH.read().user.is_some() || AUTH.read().restoring {
     return;
   }
-  let Some(token) = load_stored_token().await else {
+  let Some((token, stored_key)) = load_stored().await else {
     return;
   };
   AUTH.write().restoring = true;
@@ -201,20 +239,46 @@ pub async fn restore() {
   let mut state = AUTH.write();
   state.restoring = false;
   match outcome {
-    Ok(user) => state.user = Some(user),
+    Ok(user) => {
+      state.user = Some(user);
+      // Adopt the stored sync key. Without one, sync stays unavailable —
+      // deriving requires the password, which restore cannot know.
+      match stored_key.as_deref().map(sync::key_from_hex) {
+        Some(Ok(key)) => state.sync_key = Some(key),
+        Some(Err(err)) => {
+          warn!("Stored sync key is corrupted: {err}");
+          drop(state);
+          push_toast(Toast::error(sync::MISSING_KEY));
+        }
+        None => {
+          warn!("No stored sync key — cloud sync stays unavailable until the next login");
+          drop(state);
+          push_toast(Toast::error(sync::MISSING_KEY));
+        }
+      }
+    }
     Err(err) => warn!("Session restore failed: {err}"),
   }
+}
+
+/// The signed-in account's save-sync key, if one was adopted.
+pub fn sync_key() -> Option<[u8; 16]> {
+  AUTH.read().sync_key
 }
 
 /// Log in with email & password. On success the user is published to the
 /// AUTH signal and the session is persisted.
 pub async fn login(email: String, password: String) -> Result<UserResponse, GuiError> {
-  let tokens = client().login(&LoginRequest { email, password }).await?;
+  let tokens = client().login(&LoginRequest { email, password: password.clone() }).await?;
   apply_tokens(&tokens).await;
+  adopt_sync_key(&tokens.created_at, &password).await;
 
   match client().me().await {
     Ok(user) => {
       AUTH.write().user = Some(user.clone());
+      // A different account may have signed in — the saves query is
+      // per-account data and must not leak across identities.
+      *SAVES.write() = Query::Empty;
       Ok(user)
     }
     Err(err) => {
@@ -238,11 +302,12 @@ pub async fn register(
   let tokens = client()
     .register(&RegisterRequest {
       email,
-      password,
+      password: password.clone(),
       invite_code,
     })
     .await?;
   apply_tokens(&tokens).await;
+  adopt_sync_key(&tokens.created_at, &password).await;
 
   let username = username.unwrap_or_else(random_username);
   let set_result = client()
@@ -258,6 +323,7 @@ pub async fn register(
   match client().me().await {
     Ok(user) => {
       AUTH.write().user = Some(user.clone());
+      *SAVES.write() = Query::Empty;
       Ok(user)
     }
     Err(err) => {

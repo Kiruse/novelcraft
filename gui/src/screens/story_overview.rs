@@ -1,15 +1,18 @@
 use dioxus::prelude::*;
 
-use crate::comps::{Button, BtnVariant, Loading, Markdown, Screen};
+use crate::auth::AUTH;
+use crate::comps::{Button, BtnVariant, Field, Loading, Markdown, Screen, SELECT_CLASS};
 use crate::engine;
 use crate::screens::{Route, go_back};
-use crate::state::SESSIONS;
+use crate::state::{SAVES, SESSIONS};
 
 #[component]
 pub fn StoryOverview(id: String) -> Element {
   // The sessions cache may not know a freshly created session yet —
-  // refresh it before resolving this story's details.
+  // refresh it before resolving this story's details. The saves list is
+  // refreshed too, so the sync section knows the story's current slot.
   use_hook(engine::refresh_sessions);
+  use_hook(engine::refresh_saves);
 
   let nav = navigator();
   // `None` while the sessions query hasn't resolved yet, `Some(None)` once
@@ -26,7 +29,12 @@ pub fn StoryOverview(id: String) -> Element {
     .and_then(|session| session.as_ref())
     .map(|session| session.title.trim().to_string())
     .filter(|title| !title.is_empty());
+  let resolved = session.as_ref().is_some_and(|session| session.is_some());
   let play_id = id.clone();
+  let cloud_synced = SAVES
+    .read()
+    .value()
+    .is_some_and(|saves| saves.slot_of(&id).is_some());
 
   rsx! {
     Screen { title: "Story Overview", navback: true,
@@ -56,6 +64,7 @@ pub fn StoryOverview(id: String) -> Element {
           on_click: move |_| confirm_delete.set(true),
         }
       }
+      { resolved.then(|| rsx! { SyncSection { id: id.clone() } }) }
 
       { confirm_delete.read().then(|| {
           let dialog_id = id.clone();
@@ -65,6 +74,8 @@ pub fn StoryOverview(id: String) -> Element {
                 Some(title) => format!("Delete \"{title}\"?"),
                 None => "Delete this story?".to_string(),
               },
+              cloud_note: cloud_synced
+                .then(|| "Its cloud sync will be deleted as well.".to_string()),
               on_confirm: move |_| {
                 confirm_delete.set(false);
                 let session_id = dialog_id.clone();
@@ -82,11 +93,126 @@ pub fn StoryOverview(id: String) -> Element {
   }
 }
 
+/// The sync assignment: `Off`, or one of the three server slots. The
+/// choice is only applied when the user deliberately presses `Save` —
+/// overwriting a foreign slot and deleting a sync both warn first.
+#[component]
+fn SyncSection(id: String) -> Element {
+  let saves_q = SAVES.read().clone();
+  let signed_in = AUTH.read().user.is_some();
+
+  // The slot the cloud currently keeps this story in — `None` when it is
+  // not synced (or the saves list hasn't resolved yet).
+  let current: Option<u8> = saves_q.value().and_then(|saves| saves.slot_of(&id));
+  // The user's pending dropdown choice — `None` until touched, in which
+  // case the dropdown follows `current`.
+  let mut selection: Signal<Option<Option<u8>>> = use_signal(|| None);
+  let mut busy = use_signal(|| false);
+
+  let chosen = selection.read().unwrap_or(current);
+  let value_str = chosen.map_or_else(|| "off".to_string(), |slot| slot.to_string());
+  let nothing_to_do = chosen.is_none() && current.is_none();
+
+  // Overwrite warning: the chosen slot is occupied by a different story.
+  // The saves list only contains occupied slots, so a slot missing from a
+  // resolved list is genuinely free — only missing list *data* is unknown.
+  let overwrite_warning: Option<String> = match chosen {
+    Some(slot) if Some(slot) != current => {
+      let info = saves_q
+        .value()
+        .and_then(|saves| saves.slots.iter().find(|slot_info| slot_info.slot == slot));
+      match info {
+        Some(info) => match info.save.clone() {
+          Some(save) => Some(format!(
+            "Warning: This sync slot is currently in use by your story \"{}\". Are you sure you wish to overwrite it?",
+            save.title
+          )),
+          None => Some(
+            "Warning: This sync slot is in use by a story this device cannot read. \
+             Confirming will overwrite it."
+              .to_string(),
+          ),
+        },
+        // Data available → the slot is free; data unavailable → unknown.
+        None if saves_q.value().is_some() => None,
+        None => Some(
+          "Warning: The cloud saves could not be read — confirming may overwrite an existing sync."
+            .to_string(),
+        ),
+      }
+    }
+    _ => None,
+  };
+  let delete_warning = chosen.is_none() && current.is_some();
+
+  let save = move |_| {
+    if *busy.read() {
+      return;
+    }
+    busy.set(true);
+    let pick = chosen;
+    let story_id = id.clone();
+    spawn(async move {
+      match pick {
+        Some(slot) => engine::upload_save(story_id, slot).await,
+        None => engine::unsync_story(story_id).await,
+      }
+      busy.set(false);
+    });
+  };
+
+  if !signed_in {
+    return rsx!({});
+  }
+
+  rsx! {
+    Field { label: "Sync",
+      hint: "Stories sync to your account as end-to-end-encrypted blobs (AES-128, the key derived \
+             from your account password) — the server only ever sees ciphertext. Changing your \
+             password destroys all cloud syncs; they cannot be recovered.",
+      div { class: "flex flex-row gap-2 items-center w-full",
+        select {
+          class: SELECT_CLASS,
+          value: "{value_str}",
+          onchange: move |ev: FormEvent| {
+            let picked = ev.value();
+            let parsed = if picked == "off" { None } else { picked.parse::<u8>().ok() };
+            selection.set(Some(parsed));
+          },
+          option { value: "off", selected: chosen.is_none(), "Off" }
+          option { value: "1", selected: chosen == Some(1), "Slot 1" }
+          option { value: "2", selected: chosen == Some(2), "Slot 2" }
+          option { value: "3", selected: chosen == Some(3), "Slot 3" }
+        }
+        div { class: "w-28 shrink-0",
+          Button {
+            label: "Save",
+            variant: BtnVariant::Primary,
+            disabled: *busy.read() || nothing_to_do,
+            on_click: save,
+          }
+        }
+      }
+      { overwrite_warning.map(|warning| rsx! {
+          div { class: "text-sm text-nc-dangerfg", { warning } }
+      }) }
+      { delete_warning.then(|| rsx! {
+          div { class: "text-sm text-nc-dangerfg",
+            "Warning: This will delete this story from our servers when you confirm."
+          }
+      }) }
+    }
+  }
+}
+
 /// Modal confirmation overlay. Confirming or cancelling (button, or clicking
 /// the backdrop) dismisses the dialog.
 #[derive(Props, Clone, PartialEq)]
 struct ConfirmDialogProps {
   message: String,
+  /// Optional warning about side effects on the story's cloud copy.
+  #[props(default)]
+  cloud_note: Option<String>,
   on_confirm: EventHandler,
   on_cancel: EventHandler,
 }
@@ -105,6 +231,9 @@ fn ConfirmDialog(props: ConfirmDialogProps) -> Element {
           div { class: "text-sm text-nc-label",
             "This permanently removes the story, including all of its memory. This cannot be undone."
           }
+          { props.cloud_note.map(|note| rsx! {
+              div { class: "text-sm text-nc-dangerfg", { note } }
+          }) }
         }
         div { class: "flex flex-row gap-2",
           Button {

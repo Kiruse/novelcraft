@@ -32,6 +32,7 @@ gui/
         ├── engine.rs            # Engine bridge — all engine access & query refreshes
         ├── auth.rs              # Social-API auth state — AUTH signal, session restore, login/register/logout, random usernames
         ├── state.rs             # Global reactive state — Query<T>, GlobalSignals
+        ├── sync.rs              # Save sync — PBKDF2 key derivation, AES-128-GCM blobs, cloud-saves fetch
         ├── toast.rs             # Toast notifications (global signal + overlay component)
         ├── comps.rs             # Shared components (Screen, Button, Chip, Field, …)
         ├── markdown.rs          # Markdown-like parser (streaming-safe subset, unit tested)
@@ -45,7 +46,7 @@ gui/
             ├── login.rs         # Login / account creation (mode toggle; optional username)
             ├── settings.rs      # Engine config editor (models, system prompt, summary threshold)
             ├── create_story.rs  # New vignette + inspiration browser
-            ├── story_overview.rs# Session detail + Play/Delete (with confirm dialog) buttons
+            ├── story_overview.rs# Session detail + Play/Delete, the sync slot assignment, delete (with confirm dialog)
             └── story_gameplay.rs# Game view — turns, streaming, chat bar, module sidebar
 ```
 
@@ -85,10 +86,19 @@ First-boot onboarding (`gui/src/screens/onboarding.rs`) is deliberately **not a 
 
 The social API account is managed by `gui/src/auth.rs` — a GUI-side concern, kept out of the engine:
 
-- **State** — the `AUTH` global signal (`AuthState`: `user: Option<UserResponse>`, `restoring: bool`, `refresh_token: Option<String>`). The access token lives in the pooled `ApiClient` (`api::client()`); the refresh token is kept in the signal (logout revokes it) and persisted to `{configDir}/NovelCraft/auth.json` via the engine's cfg-split storage seam (`novelcraft_engine::paths::config_dir` + `novelcraft_engine::util::fs::{serialize, deserialize}` — desktop files / web OPFS).
-- **Restore** — the App boot gate spawns `auth::restore()`: a stored refresh token is rotated (`POST /auth/refresh`, single-use — the new pair is persisted), then `GET /auth/me` publishes the user. Failures (expired/revoked session) just leave the user logged out; the stored token is discarded. Never blocks boot.
-- **Login screen** — the `/login` route (`gui/src/screens/login.rs`) toggles between login and registration via the "New here? Create new account!" link. Registration requires an invite code (`POST /auth/register` takes no username); the username is optional — when omitted, `auth::random_username()` picks a random `adjective.animal.NNN` name (entropy from a fresh UUID) and both are assigned right after registration via `PUT /auth/username`. Client-side validation mirrors the API's constraint (1-30 chars of `[A-Za-z0-9._-]`). Success navigates to Home.
-- **Logout** — `auth::logout()` revokes the refresh token (`POST /auth/logout`, best-effort) and clears the local session & stored token regardless of the outcome.
+- **State** — the `AUTH` global signal (`AuthState`: `user: Option<UserResponse>`, `restoring: bool`, `refresh_token: Option<String>`, `sync_key: Option<[u8; 16]>`). The access token lives in the pooled `ApiClient` (`api::client()`); the refresh token is kept in the signal (logout revokes it) and persisted to `{configDir}/NovelCraft/auth.json` via the engine's cfg-split storage seam (`novelcraft_engine::paths::config_dir` + `novelcraft_engine::util::fs::{serialize, deserialize}` — desktop files / web OPFS). The sync key persists in the same file as hex (both fields are load-modify-save writers that preserve the other).
+- **Restore** — the App boot gate spawns `auth::restore()`: a stored refresh token is rotated (`POST /auth/refresh`, single-use — the new pair is persisted), then `GET /auth/me` publishes the user. Failures (expired/revoked session) just leave the user logged out; the stored token is discarded. Never blocks boot. A successful restore without a stored sync key (pre-sync sessions) pushes an error toast telling the user to log in again — deriving the key requires the password, which is never persisted.
+- **Login screen** — the `/login` route (`gui/src/screens/login.rs`) toggles between login and registration via the "New here? Create new account!" link. Registration requires an invite code (`POST /auth/register` takes no username); the username is optional — when omitted, `auth::random_username()` picks a random `adjective.animal.NNN` name (entropy from a fresh UUID) and both are assigned right after registration via `PUT /auth/username`. Client-side validation mirrors the API's constraint (1-30 chars of `[A-Za-z0-9._-]`). The submit button disables itself and shows an in-flight label ("Logging in..." / "Signing up...") for the whole flow — including the potentially slow sync-key derivation. Success navigates to Home.
+- **Logout** — `auth::logout()` revokes the refresh token (`POST /auth/logout`, best-effort) and clears the local session & stored token (and the sync key) regardless of the outcome.
+
+### Cloud Save Sync
+
+Stories sync to the account's three server-side save slots as end-to-end-encrypted blobs — `gui/src/sync.rs` owns the crypto, the API bridge functions live in `gui/src/engine.rs`:
+
+- **Key derivation** — AES-128-GCM key from PBKDF2-HMAC-SHA256 (600k rounds) over a salt of the domain separator plus the account's creation timestamp (parsed from the `TokenPair.created_at` the auth endpoints return, re-encoded as a fixed integer). Deterministic across devices; the server contributes only the public creation time and never sees the password or the key. Derived on login/registration (off-thread on desktop), persisted as hex in `auth.json`, mirrored into `AUTH.sync_key`. Sessions predating the feature have no key: every sync operation fails with `sync::MISSING_KEY` ("please log in again"), and the boot restore pushes an error toast once.
+- **Blob format** — `NCS1` magic + 12-byte random nonce + AES-128-GCM ciphertext of the serialized `SessionV2` JSON. Fully encrypted: the server sees no metadata, so identifying which story occupies a slot means downloading and decrypting it.
+- **Slot metadata** — `sync::fetch_cloud_saves()` = `GET /saves` + a download/decrypt pass over every occupied slot → `CloudSaves { fetched_at, slots: Vec<SlotInfo { slot, save: Option<CloudSession { session_id, title, updated_at }> }> }`. Undecryptable slots (password changed elsewhere / corrupted) degrade to `save: None` instead of failing the fetch. Published into the `SAVES` signal.
+- **UI** — Home shows a "Last synced …" line under the Sessions title (the fetch time, with a refresh button) and a cloud icon on every card whose story has a cloud copy; clicking it pulls the cloud copy, overriding the local one only when the cloud version is younger (`updated_at` comparison). The story overview's Sync section assigns the story to Off/Slot 1-3 behind a deliberate `Save` button: saving into a slot occupied by a different story warns (with that story's title), switching slots moves the sync (the old slot is freed), and Off deletes the sync with a warning. Deleting a story from the overview also deletes its cloud sync (best-effort). All of it is signed-in only.
 
 ### Global State — Signals
 
@@ -110,6 +120,7 @@ pub enum Query<T> {
 | `CONFIG` | `Query<NovelCraftConfig>` | Engine config (seeds from `BOOT_CONFIG`) |
 | `PROFILES` | `Query<Profiles>` | Profiles snapshot + active profile ID |
 | `SESSIONS` | `Query<Vec<SessionV2>>` | Session list (metadata only) |
+| `SAVES` | `Query<CloudSaves>` | The account's cloud saves — slot → story metadata, decrypted locally, with the fetch timestamp |
 | `SESSION` | `Query<SessionV2>` | Active session |
 | `TURN_INDEX` / `TURN` | `usize` / `Query<TurnV2>` | Current gameplay turn (window-relative index into the retained history) |
 | `STREAM` | `Option<StreamState>` | In-flight prompt generation (prompt, text, activity) |
@@ -118,7 +129,7 @@ Conventions:
 
 - **Read** with `X.read()` inside components (subscribes to changes). Clone the value out (`X.read().clone()`) when handing data into `rsx!` loops that capture it in event closures — event handlers must be `'static`.
 - **Write** with `*X.write() = …` for globals (there is no `.set()` on statics) and `x.set(…)` / `x.write()` for local `use_signal`s, which need `let mut` bindings.
-- **Stale-guard**: refreshes that can race (sessions, turn loads) use per-query `AtomicUsize` generation counters (`SESSIONS_GEN`, `TURN_GEN` in `gui/src/engine.rs`) — only the newest invocation publishes its result.
+- **Stale-guard**: refreshes that can race (sessions, turn loads, cloud saves) use per-query `AtomicUsize` generation counters (`SESSIONS_GEN`, `TURN_GEN`, `SAVES_GEN` in `gui/src/engine.rs`) — only the newest invocation publishes its result.
 
 ### Engine Bridge
 
@@ -135,6 +146,12 @@ Engine operations are `pub async fn`s that lock the engine, call it, publish res
 ```rust
 // fire-and-forget refreshes (spawn internally, generation-guarded)
 engine::refresh_sessions();
+engine::refresh_saves();   // no-op while signed out
+
+// cloud save sync (see "Cloud Save Sync")
+engine::upload_save(id, slot).await;   // encrypt + write; moves the story's old slot
+engine::unsync_story(id).await;        // delete the story's cloud sync
+engine::restore_save(id).await;        // pull the cloud copy when it is younger
 
 // awaited operations, called from spawned tasks in components
 engine::play_session(id).await;   // loads the session + opens its last retained turn

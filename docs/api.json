@@ -1537,13 +1537,19 @@
           "access_token": {
             "type": "string"
           },
+          "created_at": {
+            "description": "RFC3339 instant the account was created — the stable per-account salt\n clients derive their end-to-end save-sync encryption key from. The\n password itself is never sent nor stored in a recoverable form, so the\n creation time doubles as the only server-known input; clients combine\n it with the password locally.",
+            "type": "string",
+            "format": "date-time"
+          },
           "refresh_token": {
             "type": "string"
           }
         },
         "required": [
           "access_token",
-          "refresh_token"
+          "refresh_token",
+          "created_at"
         ]
       },
       "UserResponse": {

@@ -9,6 +9,7 @@ mod markdown;
 mod modules;
 mod screens;
 mod state;
+mod sync;
 mod time;
 mod titlebar;
 mod toast;

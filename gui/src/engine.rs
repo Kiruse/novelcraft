@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dioxus::prelude::*;
-use log::error;
+use log::{error, warn};
 use novelcraft_engine::error::EngineError;
 use novelcraft_engine::game::engine::NovelCraftEngine;
 use novelcraft_engine::game::profile::ProfileV1;
@@ -10,14 +10,18 @@ use novelcraft_engine::game::session::SessionV2;
 use novelcraft_engine::AgentMessageChunk;
 use tokio::sync::Mutex;
 
+use crate::api;
+use crate::auth::AUTH;
 use crate::config::GuiConfig;
 use crate::error::GuiError;
-use crate::state::{Profiles, Query, CONFIG, CONTEXT_USAGE, PREMISE_PAGE, PROFILES, REASONING, SESSION, SESSIONS, STREAM, TURN, TURN_INDEX};
+use crate::sync;
+use crate::state::{Profiles, Query, CONFIG, CONTEXT_USAGE, PREMISE_PAGE, PROFILES, REASONING, SAVES, SESSION, SESSIONS, STREAM, TURN, TURN_INDEX};
 use crate::toast::{push_toast, Toast};
 
 static ENGINE: OnceLock<Arc<Mutex<NovelCraftEngine<GuiConfig>>>> = OnceLock::new();
 static SESSIONS_GEN: AtomicUsize = AtomicUsize::new(0);
 static TURN_GEN: AtomicUsize = AtomicUsize::new(0);
+static SAVES_GEN: AtomicUsize = AtomicUsize::new(0);
 
 /// Construct the process-wide engine. Must be called exactly once, before
 /// any engine operation (done by the `App` boot gate).
@@ -220,7 +224,9 @@ pub async fn play_session(id: String) {
 }
 
 /// Delete the session with the given ID from disk. If it was the engine's
-/// active session, the active session (and its queries) are reset. Toasts
+/// active session, the active session (and its queries) are reset. The
+/// story's cloud sync, if any, is deleted as well (best-effort: a network
+/// failure can leave an orphaned cloud copy, never a lost story). Toasts
 /// on failure.
 pub async fn delete_session(id: String) -> Result<(), EngineError> {
   let engine = engine();
@@ -242,7 +248,18 @@ pub async fn delete_session(id: String) -> Result<(), EngineError> {
     error!("Failed to delete session: {err}");
     push_toast(Toast::error("Failed to delete session"));
   } else {
+    // The story is gone locally — free its cloud slot, if it had one.
+    let slot = SAVES.read().value().and_then(|saves| saves.slot_of(&id));
+    if let Some(slot) = slot
+      && let Err(err) = api::client().delete_save(slot).await
+    {
+      warn!("Failed to delete the cloud sync of {id} in slot {slot}: {err}");
+      push_toast(Toast::warn(
+        "The story was deleted, but its cloud sync could not be removed",
+      ));
+    }
     refresh_sessions();
+    refresh_saves();
   }
   res
 }
@@ -506,4 +523,145 @@ pub fn start_over(content: String) {
     refresh_session_async().await;
     load_turn(0);
   });
+}
+
+// ── Cloud sync ───────────────────────────────────────────────────────────────
+
+/// Fetch the account's cloud saves (slot → story metadata, decrypted
+/// locally). No-op while signed out; only the newest invocation publishes
+/// its result.
+pub fn refresh_saves() {
+  if AUTH.read().user.is_none() {
+    *SAVES.write() = Query::Empty;
+    return;
+  }
+  let round = SAVES_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+  spawn(async move {
+    let res = sync::fetch_cloud_saves().await.map_err(|err| err.to_string());
+    if SAVES_GEN.load(Ordering::Relaxed) == round {
+      SAVES.write().publish(res);
+    }
+  });
+}
+
+/// Encrypt the story `id` and write it into `slot`. If the story was
+/// previously synced to a different slot, that slot is freed (move
+/// semantics). Toasts on the outcome; refreshes the saves query.
+pub async fn upload_save(id: String, slot: u8) {
+  let engine = engine();
+  let res: Result<Vec<u8>, GuiError> = async {
+    let key = sync::current_key()?;
+    let session = {
+      let eng = engine.lock().await;
+      SessionV2::load(id.clone(), &eng.get_base_config().profiles).await?
+    };
+    sync::encrypt_session(&session, &key)
+  }
+  .await;
+
+  match res {
+    Ok(blob) => match api::client().write_save(slot, blob).await {
+      Ok(_) => {
+        // Move semantics: free the story's previous slot, if any.
+        let previous = SAVES.read().value().and_then(|saves| saves.slot_of(&id));
+        if let Some(previous) = previous.filter(|previous| *previous != slot)
+          && let Err(err) = api::client().delete_save(previous).await
+        {
+          warn!("Failed to free the old sync slot {previous}: {err}");
+          push_toast(Toast::warn(format!(
+            "The story is synced, but its old slot {previous} could not be freed"
+          )));
+        }
+        push_toast(Toast::success("Story synced"));
+        refresh_saves();
+      }
+      Err(err) => {
+        error!("Failed to upload the sync: {err}");
+        push_toast(Toast::error(format!("Failed to sync the story: {err}")));
+      }
+    },
+    Err(err) => {
+      error!("Failed to prepare the sync: {err}");
+      push_toast(Toast::error(err.to_string()));
+    }
+  }
+}
+
+/// Delete the cloud sync in `slot`. Toasts on the outcome; refreshes the
+/// saves query.
+pub async fn delete_remote_save(slot: u8) {
+  if let Err(err) = api::client().delete_save(slot).await {
+    error!("Failed to delete the cloud sync in slot {slot}: {err}");
+    push_toast(Toast::error(format!("Failed to delete the cloud sync: {err}")));
+  } else {
+    push_toast(Toast::success("Cloud sync deleted"));
+  }
+  refresh_saves();
+}
+
+/// Remove the cloud sync of the story `id`, if it has one. Toasts.
+pub async fn unsync_story(id: String) {
+  let slot = SAVES.read().value().and_then(|saves| saves.slot_of(&id));
+  match slot {
+    Some(slot) => delete_remote_save(slot).await,
+    None => push_toast(Toast::info("This story has no cloud sync")),
+  }
+}
+
+/// Pull the cloud copy of the story `id` over the local one. The local
+/// copy is overridden only when the cloud version is younger; a missing
+/// local copy is always restored. Refreshes the sessions & saves queries
+/// and reloads the story when it is the active one.
+pub async fn restore_save(id: String) {
+  let slot = SAVES.read().value().and_then(|saves| saves.slot_of(&id));
+  let Some(slot) = slot else {
+    push_toast(Toast::error("This story has no cloud sync"));
+    return;
+  };
+
+  let engine = engine();
+  let res: Result<SessionV2, GuiError> = async {
+    let key = sync::current_key()?;
+    let blob = api::client().save_blob(slot).await?;
+    sync::decrypt_session(&blob, &key)
+  }
+  .await;
+
+  match res {
+    Ok(cloud) => {
+      let local_newer = SESSIONS
+        .read()
+        .value()
+        .and_then(|sessions| sessions.iter().find(|session| session.id == id))
+        .is_some_and(|local| local.updated_at >= cloud.updated_at);
+      if local_newer {
+        push_toast(Toast::info("The cloud copy is not newer than the local story"));
+        return;
+      }
+      let title = cloud.title.clone();
+      match cloud.save().await {
+        Ok(()) => {
+          push_toast(Toast::success(format!("Restored \"{title}\" from the cloud")));
+          // A stale in-memory copy of the restored story must reload.
+          if engine
+            .lock()
+            .await
+            .session()
+            .is_ok_and(|session| session.id == id)
+          {
+            play_session(id).await;
+          }
+          refresh_sessions();
+        }
+        Err(err) => {
+          error!("Failed to persist the restored story: {err}");
+          push_toast(Toast::error(format!("Failed to restore the story: {err}")));
+        }
+      }
+    }
+    Err(err) => {
+      error!("Failed to restore from the cloud: {err}");
+      push_toast(Toast::error(err.to_string()));
+    }
+  }
 }

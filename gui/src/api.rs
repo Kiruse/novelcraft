@@ -50,6 +50,10 @@ pub struct Inspiration {
 pub struct TokenPair {
   pub access_token: String,
   pub refresh_token: String,
+  /// RFC3339 instant the account was created — the stable per-account salt
+  /// input the save-sync encryption key is derived from (see
+  /// [`crate::sync::derive_key`]).
+  pub created_at: String,
 }
 
 /// The current user (`GET /auth/me`, `PUT /auth/username`).

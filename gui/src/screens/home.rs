@@ -3,28 +3,85 @@ use novelcraft_engine::game::session::SessionV2;
 
 use super::Route;
 
+use crate::auth::AUTH;
 use crate::comps::{Loading, Markdown, Screen};
 use crate::engine;
-use crate::state::{Query, SESSIONS};
+use crate::state::{Query, SESSIONS, SAVES};
+use crate::sync::CloudSaves;
 
 #[component]
 pub fn Home() -> Element {
   use_hook(engine::refresh_sessions);
 
+  // Fetch the cloud saves on entry whenever Home Screen is entered
+  use_effect(move || {
+    let signed_in = AUTH.read().user.is_some();
+    let saves = SAVES.read();
+    if signed_in && saves.value().is_none() && saves.error().is_none() {
+      engine::refresh_saves();
+    }
+  });
+
   let sessions_q = SESSIONS.read().clone();
+  let saves_q = SAVES.read().clone();
+  let signed_in = AUTH.read().user.is_some();
 
   rsx! {
     Screen { title: "NovelCraft",
       CreateVignette {}
-      div { class: "text-2xl", "Sessions" }
-      { sessions_ui(&sessions_q) }
+      div { class: "flex flex-col gap-1 w-full",
+        div { class: "text-2xl", "Sessions" }
+        { signed_in.then(|| rsx! { SyncStatus { saves: saves_q.clone() } }) }
+      }
+      { sessions_ui(&sessions_q, &saves_q) }
+    }
+  }
+}
+
+/// The "Last synced …" line under the Sessions title: when the cloud saves
+/// were last fetched, with a manual refresh button. Signed-in only.
+#[component]
+fn SyncStatus(saves: Query<CloudSaves>) -> Element {
+  rsx! {
+    div { class: "flex flex-row items-center gap-2 w-full",
+      { match saves.value() {
+          Some(saves) => {
+            let label = saves
+              .fetched_at
+              .with_timezone(&chrono::Local)
+              .format("%Y-%m-%d %H:%M")
+              .to_string();
+            rsx! { div { class: "text-sm text-nc-label", "Last synced {label}" } }
+          }
+          None => match saves.error() {
+            Some(err) => rsx! { div { class: "text-sm text-nc-dangerfg", { err.clone() } } },
+            None => rsx! { div { class: "text-sm text-nc-label", "Fetching cloud saves ..." } },
+          },
+      } }
+      button {
+        class: "p-1 cursor-pointer text-nc-text hover:opacity-70",
+        title: "Re-fetch the cloud saves",
+        onclick: move |_| engine::refresh_saves(),
+        svg {
+          class: "w-4 h-4",
+          view_box: "0 0 24 24",
+          fill: "none",
+          stroke: "currentColor",
+          stroke_width: "2",
+          stroke_linecap: "round",
+          stroke_linejoin: "round",
+          path { d: "M23 4v6h-6" }
+          path { d: "M1 20v-6h6" }
+          path { d: "M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" }
+        }
+      }
     }
   }
 }
 
 /// Renders the sessions list for the current query state: loading (empty),
 /// error, stale (value + error), and fresh values — empty or not.
-fn sessions_ui(q: &Query<Vec<SessionV2>>) -> Element {
+fn sessions_ui(q: &Query<Vec<SessionV2>>, saves: &Query<CloudSaves>) -> Element {
   rsx! {
     div { class: "flex flex-col gap-2 w-full",
       { q.is_stale().then(|| {
@@ -58,6 +115,9 @@ fn sessions_ui(q: &Query<Vec<SessionV2>>) -> Element {
                   } else {
                     summary
                   };
+                  let synced = saves
+                    .value()
+                    .is_some_and(|saves| saves.slot_of(&session.id).is_some());
                   rsx! {
                     SessionCard {
                       key: "{session.id}",
@@ -65,6 +125,7 @@ fn sessions_ui(q: &Query<Vec<SessionV2>>) -> Element {
                       title: session.title.clone(),
                       body,
                       updated_label,
+                      synced,
                     }
                   }
                 }
@@ -97,7 +158,13 @@ fn CreateVignette() -> Element {
 }
 
 #[component]
-fn SessionCard(id: String, title: String, body: String, updated_label: String) -> Element {
+fn SessionCard(
+  id: String,
+  title: String,
+  body: String,
+  updated_label: String,
+  synced: bool,
+) -> Element {
   let nav = navigator();
 
   rsx! {
@@ -107,7 +174,33 @@ fn SessionCard(id: String, title: String, body: String, updated_label: String) -
       onclick: move |_| {
         nav.push(Route::StoryOverview { id: id.clone() });
       },
-      div { class: "text-lg", { title.clone() } }
+      div { class: "flex flex-row items-center justify-between gap-2 w-full",
+        div { class: "text-lg truncate", { title.clone() } }
+        { synced.then(|| {
+            let restore_id = id.clone();
+            rsx! {
+              span {
+                class: "shrink-0 p-1 cursor-pointer text-nc-label hover:text-nc-text",
+                title: "This story has a cloud copy — click to pull it",
+                onclick: move |ev: Event<MouseData>| {
+                  ev.stop_propagation();
+                  let restore_id = restore_id.clone();
+                  spawn(async move { engine::restore_save(restore_id).await });
+                },
+                svg {
+                  class: "w-4 h-4",
+                  view_box: "0 0 24 24",
+                  fill: "none",
+                  stroke: "currentColor",
+                  stroke_width: "2",
+                  stroke_linecap: "round",
+                  stroke_linejoin: "round",
+                  path { d: "M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" }
+                }
+              }
+            }
+        }) }
+      }
       div { class: "text-sm text-nc-label", { updated_label.clone() } }
       Markdown { text: body.clone(), class: "text-sm" }
     }

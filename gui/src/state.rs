@@ -153,6 +153,10 @@ pub static PROFILES: GlobalSignal<Query<Profiles>> = GlobalSignal::new(|| {
     .unwrap_or(Query::Empty)
 });
 pub static SESSIONS: GlobalSignal<Query<Vec<SessionV2>>> = GlobalSignal::new(|| Query::Empty);
+/// The signed-in account's cloud saves: which slot holds which story,
+/// decrypted locally (see [`crate::sync`]) — plus when the snapshot was
+/// fetched.
+pub static SAVES: GlobalSignal<Query<crate::sync::CloudSaves>> = GlobalSignal::new(|| Query::Empty);
 pub static CONTEXT_USAGE: GlobalSignal<Query<ContextUsage>> = GlobalSignal::new(|| Query::Empty);
 pub static SESSION: GlobalSignal<Query<SessionV2>> = GlobalSignal::new(|| Query::Empty);
 /// View position within the gameplay screen: `-1` is the premise page

@@ -52,8 +52,9 @@ novelcraft/
 │       ├── main.rs                   # Entry point — config load, engine construction, BOOT_CONFIG stash, launch, App
 │       ├── engine.rs                 # Engine bridge — OnceLock<Arc<Mutex<NovelCraftEngine<GuiConfig>>>>, async engine ops, generation-guarded refreshes, window-relative turn navigation
 │       ├── config.rs                 # GuiConfig — the engine config plus the GUI-owned `onboarded` flag; implements the engine's ConfigProvider + ModelProvider (Login variants assemble the hosted-inference endpoint & account token)
-│       ├── auth.rs                   # Social-API auth — AUTH signal, boot-time session restore, login/register/logout, random usernames
-│       ├── state.rs                  # Global reactive state — Query<T>, GlobalSignals (CONFIG, PROFILES, SESSIONS, SESSION, TURN/TURN_INDEX, STREAM)
+│       ├── auth.rs                   # Social-API auth — AUTH signal, boot-time session restore, login/register/logout, random usernames, sync key persistence
+│       ├── state.rs                  # Global reactive state — Query<T>, GlobalSignals (CONFIG, PROFILES, SESSIONS, SAVES, SESSION, TURN/TURN_INDEX, STREAM)
+│       ├── sync.rs                   # Save sync — PBKDF2 key derivation from password + account creation time, AES-128-GCM blobs, cloud-saves fetch
 │       ├── toast.rs                  # Toast notifications (global signal + overlay component)
 │       ├── comps.rs                  # Shared components (Screen, Button, Chip, Field, ...)
 │       ├── titlebar.rs               # Window chrome — custom title bar (drag/min/max/close) + resize handles
@@ -61,11 +62,11 @@ novelcraft/
 │       ├── error.rs                  # GuiError (Engine/Api variants)
 │       └── screens/
 │           ├── mod.rs                # Route enum (Routable) + go_back()
-│           ├── home.rs               # Session list
+│           ├── home.rs               # Session list + last-synced line, cloud icons (pull restore)
 │           ├── login.rs              # Login / account creation (mode toggle; optional username → random fallback)
 │           ├── settings.rs           # Engine config editor (three model groups, system prompt, summary threshold)
 │           ├── create_story.rs       # New vignette + inspiration browser (debounced tag-filtered fetches)
-│           ├── story_overview.rs     # Session detail (title/exposition) + Play/Delete buttons
+│           ├── story_overview.rs     # Session detail (title/exposition) + Play/Delete, sync slot assignment
 │           └── story_gameplay.rs     # Game view — turn cards, streaming, chat bar, module sidebar, profile popover, swipe
 └── docs/                             # Project documentation
     ├── project-structure.md          # This file
@@ -103,11 +104,12 @@ Dioxus 0.7 GUI rendered in the system WebView (via `wry`); styled with Tailwind 
 
 **`gui/src/`**
 - `main.rs` — Binary entry point — loads `NovelCraftConfig` (falls back to defaults), constructs the engine (`engine::init_engine`), stashes `BOOT_CONFIG`, `dioxus::LaunchBuilder` + undecorated window config, `App` component (stylesheet link, title bar, router, toast overlay; boots `auth::restore()` in the background)
-- `engine.rs` — Engine bridge — `OnceLock<Arc<Mutex<NovelCraftEngine>>>`; async engine operations (`play_session`, `create_session`, `switch_profile`, `save_config`, `effective_prompt_async`, `module_state_async`/`set_module_state_async`, `set_last_prompt_async`, `prompt`/`regenerate` streaming), generation-guarded query refreshes, window-relative turn navigation (`load_turn`/`goto`/`navigate`/`jump_to_end`)
-- `auth.rs` — Social-API auth state — `AUTH` global signal (`AuthState`: user, restoring, refresh token); boot-time session restore, `login`/`register`/`logout` flows; the refresh token persists at `{configDir}/NovelCraft/auth.json` via the engine's cfg-split storage seam; `random_username()` (adjective.animal.NNN fallback) and `valid_username()` (API constraint)
-- `state.rs` — Global reactive state — `Query<T>` (Empty/Error/Stale/Recent), `GlobalSignal`s (`CONFIG`, `PROFILES`, `SESSIONS`, `SESSION`, `TURN`/`TURN_INDEX`, `STREAM`), `Profiles`/`StreamState` types
+- `engine.rs` — Engine bridge — `OnceLock<Arc<Mutex<NovelCraftEngine>>>`; async engine operations (`play_session`, `create_session`, `switch_profile`, `save_config`, `effective_prompt_async`, `module_state_async`/`set_module_state_async`, `set_last_prompt_async`, `prompt`/`regenerate` streaming), generation-guarded query refreshes, window-relative turn navigation (`load_turn`/`goto`/`navigate`/`jump_to_end`), cloud save sync (`refresh_saves`, `upload_save`, `delete_remote_save`, `unsync_story`, `restore_save`; `delete_session` also frees the story's cloud slot)
+- `auth.rs` — Social-API auth state — `AUTH` global signal (`AuthState`: user, restoring, refresh token, sync key); boot-time session restore, `login`/`register`/`logout` flows; the refresh token and the hex sync key persist at `{configDir}/NovelCraft/auth.json` via the engine's cfg-split storage seam (load-modify-save writers that preserve each other's field); `random_username()` (adjective.animal.NNN fallback) and `valid_username()` (API constraint)
+- `sync.rs` — Save sync crypto & cloud-saves model — `derive_key` (PBKDF2-HMAC-SHA256, 600k rounds; salt = SHA-256 of a domain separator + the account creation instant parsed from `TokenPair.created_at`), `encrypt_session`/`decrypt_session` (`NCS1` magic + nonce + AES-128-GCM ciphertext of the serialized `SessionV2`), `CloudSaves`/`SlotInfo`/`CloudSession` + `fetch_cloud_saves` (slot→story metadata; undecryptable slots degrade to `save: None`), `MISSING_KEY` message + `current_key()` (reads `AUTH.sync_key`). Unit tested
+- `state.rs` — Global reactive state — `Query<T>` (Empty/Error/Stale/Recent), `GlobalSignal`s (`CONFIG`, `PROFILES`, `SESSIONS`, `SAVES`, `SESSION`, `TURN`/`TURN_INDEX`, `STREAM`), `Profiles`/`StreamState` types
 - `toast.rs` — `Toast`/`ToastVariant`, `push_toast`/`dismiss_toast`, `Toasts` overlay component
-- `comps.rs` — Shared components (`Screen`, `Button`, `Chip`, `Field`, `FieldGroup`, `Loading`, `Markdown`, `SettingsGear`, `NavBack`, `UserBox`), `INPUT_CLASS` constant
+- `comps.rs` — Shared components (`Screen`, `Button`, `Chip`, `Field`, `FieldGroup`, `Loading`, `Markdown`, `SettingsGear`, `NavBack`, `UserBox`), `INPUT_CLASS`/`SELECT_CLASS` constants
 - `modules.rs` — `ModuleContext` trait for per-module sidebar rendering & state edits: `module_context(id)` resolves custom impls (memory) with a generic tree-editor fallback; sidebar iterates the session's active modules. `set_path` handles object keys & decimal array indices
 - `markdown.rs` — Markdown-like parser tuned for streaming agent output (`parse` → `Vec<Block>`; inline `Segment` tree — plain/bold/italic runs, and double-quoted `"speech"` as a container segment nesting emphasis so a quote renders as one block; unterminated constructs render as-if closed). Subset: paragraphs, `#` headings, `>` blockquotes, `**bold**`, `*italic*`, `"speech"` (own line, white). Unit tested
 - `titlebar.rs` — Custom window chrome (`TitleBar`, `ResizeHandles`) for the undecorated window
@@ -115,11 +117,11 @@ Dioxus 0.7 GUI rendered in the system WebView (via `wry`); styled with Tailwind 
 - `error.rs` — `GuiError` (via `thiserror`): `Engine` (wraps `EngineError`) and `Api` (message string) variants
 - `screens/` — `Route` enum (`mod.rs`, Dioxus Router) + one component module per screen
   - `mod.rs` — `Route` enum, `go_back()`
-  - `home.rs` — Home screen (session launcher; cards render the rolling story summary — falling back to the premise — via `Markdown`)
+  - `home.rs` — Home screen (session launcher; cards render the rolling story summary — falling back to the premise — via `Markdown`; a cloud icon on synced stories pulls the cloud copy when it is younger; a "Last synced …" line with a refresh button under the Sessions title shows when the cloud saves were last fetched)
   - `login.rs` — Login / account creation screen (mode toggle via the "New here? Create new account!" link; invite code required, optional username falling back to a random `adjective.animal.NNN`)
   - `settings.rs` — Settings screen (Max Agent Steps, Summary Threshold (turns), System Prompt, three model groups: Dungeon Master / Suggestions / Summarizer)
   - `create_story.rs` — Vignette creation form (title + premise + optional creative direction, appended to the DM persona for this story) + Get Inspired section (debounced tag-filtered fetches); submits via `engine::create_session`
-  - `story_overview.rs` — Session overview (banner placeholder, title/exposition, Play + Delete buttons; Delete opens a screen-local `ConfirmDialog` modal, then `engine::delete_session` removes the file and clears the engine's active session if it was the one deleted)
+  - `story_overview.rs` — Session overview (banner placeholder, title/exposition, Play + Delete buttons; a Sync section assigns the story to Off/Slot 1-3 behind a deliberate `Save` button — overwriting a foreign slot and turning sync off warn first, with a `Hint` tooltip explaining the end-to-end encryption and that changing the password destroys cloud syncs; Delete opens a screen-local `ConfirmDialog` modal that also warns when a cloud sync will be removed, then `engine::delete_session` removes the file, frees the cloud slot, and clears the engine's active session if it was the one deleted)
   - `story_gameplay.rs` — Gameplay screen (turn cards with swipe, streaming cards, ☰ sidebar — premise, effective prompt, one collapsible section per active module via `ModuleContext`, tool calls of the viewed turn — chat bar, status row, profile popover & dialog)
 
 **`gui/` (non-Rust)**

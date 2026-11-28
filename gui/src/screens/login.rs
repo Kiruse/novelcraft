@@ -74,6 +74,13 @@ pub fn Login() -> Element {
   };
 
   let title = if *registering.read() { "Create Account" } else { "Log In" };
+  // Deriving the save-sync key after a successful login/registration takes
+  // a hot second on web — the in-flight label makes that pause legible.
+  let submit_label = if *busy.read() {
+    if *registering.read() { "Signing up..." } else { "Logging in..." }
+  } else {
+    title.clone()
+  };
 
   rsx! {
     Screen { title, navback: true, nouserbox: true,
@@ -122,7 +129,7 @@ pub fn Login() -> Element {
           div { class: "text-sm text-nc-dangerfg", { msg.clone() } }
       }) }
       Button {
-        label: if *registering.read() { "Create Account" } else { "Log In" },
+        label: submit_label,
         variant: BtnVariant::Primary,
         disabled: *busy.read(),
         on_click: submit,

@@ -24,6 +24,13 @@ tokio.workspace = true
 dioxus = { version = "0.7", features = ["router"] }
 novelcraft-engine = { path = "../engine" }
 reqwest = { version = "0.12", features = ["json", "stream"] }
+# Save-sync crypto — AES-128-GCM for the end-to-end-encrypted blobs, PBKDF2
+# for deriving the key from the account password (all RustCrypto, so the
+# wasm target compiles the same code).
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+pbkdf2 = "0.12"
+sha2 = "0.10"
+getrandom = "0.3"
 # SSE parsing — the same `sse-core` the engine's agent loop uses (kiruklaw
 # pins it to 0.2 without default features), so the stack shares one build.
 sse-core = { version = "0.2", default-features = false, features = ["std", "stream"] }

@@ -17,6 +17,12 @@ use crate::toast::{Toast, push_toast};
 pub const INPUT_CLASS: &str = "w-full min-w-0 px-3 py-2 bg-transparent border border-nc-border rounded-sm text-nc-text \
    focus:border-nc-label focus:outline-none placeholder:text-nc-text/40 resize-none";
 
+/// Shared class list for `<select>` dropdowns — like [`INPUT_CLASS`] but
+/// with an opaque background (native option popups render on it) and a
+/// pointer cursor.
+pub const SELECT_CLASS: &str = "w-full min-w-0 px-3 py-2 bg-nc-bg border border-nc-border rounded-sm text-nc-text \
+   focus:border-nc-label focus:outline-none cursor-pointer";
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(dead_code)]
 pub enum BtnVariant {
