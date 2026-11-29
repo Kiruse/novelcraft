@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 use novelcraft_engine::config::{
   DEFAULT_HOST, DEFAULT_MODEL, ModelConfig, ModelPurpose, NovelCraftConfig,
 };
+use tw_merge::tw_merge;
 
 use crate::api;
 use crate::auth::{self, AUTH};
@@ -22,6 +23,12 @@ pub const INPUT_CLASS: &str = "w-full min-w-0 px-3 py-2 bg-transparent border bo
 /// pointer cursor.
 pub const SELECT_CLASS: &str = "w-full min-w-0 px-3 py-2 bg-nc-bg border border-nc-border rounded-sm text-nc-text \
    focus:border-nc-label focus:outline-none cursor-pointer";
+
+#[derive(Props, Clone, PartialEq)]
+pub struct CommonProps {
+  #[props(default)]
+  class: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(dead_code)]
@@ -167,7 +174,7 @@ pub fn Hint(props: HintProps) -> Element {
     span { class: "relative group inline-flex items-center cursor-help",
       span { class: "text-nc-label text-xs font-bold rounded-full border border-nc-label/60 w-4 h-4 flex items-center justify-center shrink-0", "?" }
       span {
-        class: "absolute hidden group-hover:block group-hover:z-50 {position} w-64 p-2 rounded-sm \
+        class: "absolute hidden group-hover:block group-hover:z-50 {position} w-64 max-w-[calc(100vw-3rem)] p-2 rounded-sm \
                 bg-nc-bg border border-nc-border shadow-lg text-nc-text text-xs font-normal text-left normal-case",
         { props.text }
       }
@@ -664,9 +671,10 @@ fn render_segments(segments: &[Segment]) -> Element {
   }
 }
 
-/// Standard screen layout: centered top bar with title + (back arrow left
-/// of the title, gear, or nothing) and the UserBox at the rightmost
-/// position, above a centered, scrollable content column.
+/// Standard screen layout: title bar row (back arrow or spacer, centered
+/// truncating title, controls) above a centered, scrollable content column.
+/// The flex row keeps the title from ever colliding with the controls on
+/// narrow viewports — it truncates instead.
 #[derive(Props, Clone, PartialEq)]
 pub struct ScreenProps {
   title: String,
@@ -686,27 +694,30 @@ pub struct ScreenProps {
 pub fn Screen(props: ScreenProps) -> Element {
   rsx! {
     div { class: "flex flex-col items-center w-full h-full",
-      div { class: "relative w-full flex flex-row justify-center items-center",
-        div { class: "relative",
-          { if props.navback { rsx! { NavBack {} } } else { rsx! {} } }
-          h1 { class: "text-3xl", { props.title } }
+      // Title Bar
+      div { class: "w-full flex flex-row items-center gap-2 px-2 md:px-4 py-1",
+        div { class: "hidden md:block md:flex-1", aria_hidden: true }
+        div { class: "flex flex-row md:w-160 md:pl-4 gap-2",
+          if props.navback {
+            NavBack { class: "translate-y-[2px]" }
+          }
+          h1 { class: "text-2xl md:text-3xl truncate", { props.title } }
         }
-        { if props.plain {
-            rsx! {}
-          } else {
-            rsx! {
-              div { class: "absolute right-4 flex flex-row items-center gap-1",
-                { if props.navback { rsx! {} } else { rsx! { SettingsGear {} } } }
-                { if props.nouserbox { rsx! {} } else { rsx! { QuillsBox {} UserBox {} } } }
-              }
+        if !props.plain {
+          div { class: "flex-1 flex flex-row justify-end items-center gap-1",
+            if !props.navback { SettingsGear {} }
+            if !props.nouserbox {
+              QuillsBox { class: "hidden xs:flex" }
+              UserBox {}
             }
-          } }
+          }
+        }
       }
       // Full-width scroller — the scrollbar sits at the window edge; the
       // content column is centered inside it.
       div { class: "flex-1 min-h-0 w-full overflow-y-auto",
-        div { class: "relative flex flex-col items-center w-full max-w-160 mx-auto gap-4 p-4",
-          { props.children }
+        div { class: "relative flex flex-col items-center w-full max-w-160 mx-auto gap-2 md:gap-4 p-2 md:p-4",
+          {props.children}
         }
       }
     }
@@ -737,14 +748,14 @@ pub fn SettingsGear() -> Element {
   }
 }
 
-/// Back arrow rendered to the immediate left of the screen title — walks
-/// the router history one step back.
+/// Back arrow rendered as the leading flex item of the screen title bar —
+/// walks the router history one step back.
 #[component]
-pub fn NavBack() -> Element {
+pub fn NavBack(CommonProps { class }: CommonProps) -> Element {
   let route = use_route::<Route>();
   rsx! {
     button {
-      class: "absolute right-full h-full mr-2 p-1 cursor-pointer text-nc-text hover:opacity-70",
+      class: tw_merge!("flex-none p-1 cursor-pointer text-nc-text hover:opacity-70", class),
       onclick: move |_| go_back(route.clone()),
       svg {
         class: "w-7 h-5",
@@ -761,13 +772,15 @@ pub fn NavBack() -> Element {
   }
 }
 
-/// Quill balance next to the title bar's `UserBox`: the live balance from
-/// the shared account-event stream ([`crate::events::QUILLS`], rendered as
-/// an em dash while the first seed is in flight). Clicking claims the
-/// daily free quills — a success toast on success, an informational toast
-/// when the daily claim was already used (HTTP 409).
+/// Quill balance next to the title bar's `UserBox`: a feather icon beside
+/// the live balance from the shared account-event stream
+/// ([`crate::events::QUILLS`], an em dash while the first seed is in
+/// flight). Clicking claims the daily free quills — a success toast on
+/// success, an informational toast when the daily claim was already used
+/// (HTTP 409). The icon keeps the control compact enough for narrow
+/// viewports while the balance stays glanceable on every platform.
 #[component]
-pub fn QuillsBox() -> Element {
+pub fn QuillsBox(CommonProps { class }: CommonProps) -> Element {
   let signed_in = AUTH.read().user.is_some();
   let mut claiming = use_signal(|| false);
 
@@ -796,22 +809,72 @@ pub fn QuillsBox() -> Element {
 
   rsx! {
     button {
-      class: "px-2 py-1 text-sm rounded-sm border border-nc-border cursor-pointer \
-              hover:border-nc-label disabled:opacity-50 disabled:cursor-default",
+      class: tw_merge!("flex-none flex flex-row items-center justify-between \
+        gap-1.5 px-2 py-1 text-sm rounded-sm \
+        border border-nc-border cursor-pointer hover:border-nc-label \
+        disabled:opacity-50 disabled:cursor-default",
+        class),
       title: "Claim the daily free quills",
       disabled: *claiming.read(),
       onclick: claim,
+      svg {
+        class: "w-4 h-4",
+        view_box: "0 0 24 24",
+        fill: "none",
+        stroke: "currentColor",
+        stroke_width: "2",
+        stroke_linecap: "round",
+        stroke_linejoin: "round",
+        path { d: "M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z" }
+        path { d: "M16 8 2 22" }
+        path { d: "M17.5 15H9" }
+      }
       { match *QUILLS.read() {
-          Some(quills) => rsx! { "{quills:.2} quills" },
-          None => rsx! { "— quills" },
+          Some(quills) => rsx! { "{quills:.2}" },
+          None => rsx! { "\u{2014}" },
       } }
     }
   }
 }
 
+/// Round initial avatar — the shared trigger look of account & profile
+/// popovers ([`UserBox`], the gameplay screen's profile button). Derives
+/// the displayed initial from `name` (its first character, "?" when empty).
+#[derive(Props, Clone, PartialEq)]
+pub struct UserAvatarProps {
+  /// Name to derive the displayed initial from.
+  name: String,
+  #[props(default)]
+  class: String,
+  on_click: EventHandler,
+}
+
+#[component]
+pub fn UserAvatar(props: UserAvatarProps) -> Element {
+  let initial = props
+    .name
+    .chars()
+    .next()
+    .map(|ch| ch.to_string())
+    .unwrap_or_else(|| "?".to_string());
+
+  rsx! {
+    button {
+      class: tw_merge!(
+        "w-10 h-10 rounded-full flex items-center justify-center text-lg \
+         bg-nc-text text-nc-bg cursor-pointer hover:opacity-85",
+        props.class
+      ),
+      onclick: move |_| props.on_click.call(()),
+      { initial }
+    }
+  }
+}
+
 /// Account control at the rightmost of the title bar: a plain login button
-/// when signed out, or the username (falling back to the email) opening a
-/// popover with account options — logout, for now.
+/// when signed out, or a [`UserAvatar`] (first character of the username,
+/// falling back to the email) opening a popover with the account details,
+/// the [`QuillsBox`] balance and logout.
 #[component]
 pub fn UserBox() -> Element {
   let mut open = use_signal(|| false);
@@ -829,11 +892,7 @@ pub fn UserBox() -> Element {
       { if let Some(user) = state.user {
           let label = user.username.clone().unwrap_or_else(|| user.email.clone());
           rsx! {
-            button {
-              class: "max-w-40 px-2 py-1 text-sm rounded-sm border border-nc-border cursor-pointer hover:border-nc-label truncate",
-              onclick: move |_| open.toggle(),
-              { label.clone() }
-            }
+            UserAvatar { name: label.clone(), on_click: move |_| open.toggle() }
             { if *open.read() {
                 rsx! {
                   // Click-away catcher behind the popover.
@@ -846,6 +905,7 @@ pub fn UserBox() -> Element {
                       div { class: "truncate", { label.clone() } }
                       div { class: "text-sm text-nc-label truncate", { user.email.clone() } }
                     }
+                    QuillsBox { class: "w-full" }
                     Button { label: "Log out", variant: BtnVariant::Secondary, on_click: logout }
                   }
                 }

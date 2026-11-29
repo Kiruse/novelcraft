@@ -3,6 +3,9 @@
 @source "./src/**/*.rs";
 
 @theme {
+  /* Custom extra-small breakpoint for narrow phones; Tailwind sorts
+     min-width variants by value, so xs: nests below sm: (40rem). */
+  --breakpoint-xs: 30rem; /* 480px */
   --color-nc-bg: #202833;
   --color-nc-text: #b1c5db;
   --color-nc-label: #E87813;

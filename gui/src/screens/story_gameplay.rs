@@ -5,7 +5,8 @@ use novelcraft_engine::game::profile::ProfileV1;
 use novelcraft_engine::game::turns::TurnV2;
 
 use crate::comps::{
-  Button, BtnVariant, Field, Loading, Markdown, NavBack, QuillsBox, UserBox, INPUT_CLASS,
+  Button, BtnVariant, Field, Loading, Markdown, NavBack, QuillsBox, UserAvatar, UserBox,
+  INPUT_CLASS,
 };
 use crate::engine;
 use crate::modules::{module_context, EditingLeaf, StatePath};
@@ -15,8 +16,6 @@ use crate::state::{Query, StreamState, CONTEXT_USAGE, PREMISE_PAGE, PROFILES, RE
 const SWIPE_THRESHOLD: f64 = 60.0;
 /// How far the page can be dragged sideways during a swipe gesture.
 const DRAG_LIMIT: f64 = 160.0;
-/// Width of the toggleable story memory side bar.
-const SIDEBAR_WIDTH_PX: f64 = 280.0;
 /// Classes of the translucent boxes holding story text (premise, prompts,
 /// responses): one centered column at most 600px wide, so background images
 /// stay visible around it.
@@ -30,6 +29,10 @@ const PROMPT_CARD: &str =
 pub fn StoryGameplay(id: String) -> Element {
   let mut input = use_signal(String::new);
   let popover_open = use_signal(|| false);
+  // Story-memory drawer on narrow viewports (< md): it covers the screen
+  // full-width and slides in & out; on desktop (≥ md) the sidebar is a
+  // static flex item and this flag has no effect.
+  let mut sidebar_open = use_signal(|| false);
   // Profile currently being edited, if the dialog is open.
   let mut editing_profile: Signal<Option<ProfileV1>> = use_signal(|| None);
   // Horizontal start position of the active swipe gesture, if any.
@@ -84,12 +87,20 @@ pub fn StoryGameplay(id: String) -> Element {
     engine::prompt(content, from_turn);
   };
 
+  // Transform class of the story-memory drawer: slides in & out below md
+  // (on desktop the md: overrides pin it in place).
+  let drawer_translate = if *sidebar_open.read() { "translate-x-0" } else { "translate-x-full" };
+
   rsx! {
     div {
-      class: "flex flex-col items-center w-full h-full bg-nc-bg text-nc-text",
+      // `relative overflow-hidden` anchors the mobile drawer & backdrop to
+      // the gameplay area (below the window title bar) and clips the
+      // translated-off-screen drawer.
+      class: "relative overflow-hidden flex flex-col items-center w-full h-full bg-nc-bg text-nc-text",
       onkeydown: move |ev: KeyboardEvent| {
         // Turn navigation via alt+arrows, mirroring the previous global
-        // keybindings (scoped to the gameplay screen).
+        // keybindings (scoped to the gameplay screen); Escape closes the
+        // mobile story-memory drawer.
         if ev.data.modifiers().contains(Modifiers::ALT) {
           match ev.data.key() {
             Key::ArrowLeft => {
@@ -102,15 +113,39 @@ pub fn StoryGameplay(id: String) -> Element {
             }
             _ => {}
           }
+        } else if ev.data.key() == Key::Escape && *sidebar_open.read() {
+          ev.prevent_default();
+          sidebar_open.set(false);
         }
       },
 
-      div { class: "relative w-full flex flex-row justify-center items-center p-2",
-        div { class: "relative",
-          NavBack {}
-          div { class: "text-3xl", { title_text } }
+      // Title bar — mirrors `comps::Screen` (this screen builds its own
+      // layout): spacer + title group left, controls right.
+      div { class: "w-full flex flex-row items-center gap-2 px-2 md:px-4 py-1",
+        div { class: "hidden md:block md:flex-1", aria_hidden: true }
+        div { class: "flex flex-row md:w-160 md:pl-4 gap-2",
+          NavBack { class: "translate-y-[2px]" }
+          h1 { class: "text-2xl md:text-3xl truncate", { title_text } }
         }
-        div { class: "absolute right-4 flex items-center gap-1", QuillsBox {} UserBox {} }
+        div { class: "flex-1 flex flex-row justify-end items-center gap-1 ml-auto md:ml-none",
+          button {
+            class: "md:hidden p-1.5 rounded-sm border border-nc-border cursor-pointer text-nc-text hover:border-nc-label",
+            title: "Toggle the story memory sidebar",
+            onclick: move |_| sidebar_open.toggle(),
+            svg {
+              class: "w-5 h-5",
+              view_box: "0 0 24 24",
+              fill: "none",
+              stroke: "currentColor",
+              stroke_width: "2",
+              stroke_linecap: "round",
+              stroke_linejoin: "round",
+              path { d: "M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" }
+            }
+          }
+          QuillsBox { class: "hidden xs:flex" }
+          UserBox {}
+        }
       }
 
       div { class: "flex flex-row flex-1 min-h-0 w-full",
@@ -172,7 +207,43 @@ pub fn StoryGameplay(id: String) -> Element {
             { turn_content_ui(select_mode) }
           }
         }
-        Sidebar {}
+        // Clickaway backdrop of the mobile drawer (below md only).
+        { (*sidebar_open.read()).then(|| rsx! {
+            div {
+              class: "absolute inset-0 z-30 bg-black/50 md:hidden cursor-default",
+              onclick: move |_| sidebar_open.set(false),
+            }
+        }) }
+        // Story-memory drawer: a full-width overlay anchored to the
+        // gameplay area that slides in from the right below md, a static
+        // flex sidebar on desktop. Stays mounted while closed (translated
+        // off-screen) so its data fetches keep the module states fresh,
+        // exactly like the static sidebar.
+        div {
+          class: "absolute inset-y-0 right-0 z-40 w-full flex flex-col bg-nc-bg shadow-2xl \
+                  transition-transform duration-200 ease-out {drawer_translate} \
+                  md:relative md:z-auto md:inset-auto md:flex-none md:w-[280px] md:shadow-none md:translate-x-0",
+          div { class: "md:hidden flex-none flex flex-row items-center justify-between px-4 pt-3 pb-1",
+            span { class: "text-sm text-nc-label", "Story memory" }
+            button {
+              class: "p-1 rounded-sm cursor-pointer text-nc-text/70 hover:text-nc-text hover:bg-nc-text/10",
+              title: "Close",
+              onclick: move |_| sidebar_open.set(false),
+              svg {
+                class: "w-4 h-4",
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "2",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                path { d: "M18 6 6 18" }
+                path { d: "m6 6 12 12" }
+              }
+            }
+          }
+          Sidebar {}
+        }
       }
 
       { status_row_ui() }
@@ -330,24 +401,19 @@ fn avatar_ui(
   editing_profile: Signal<Option<ProfileV1>>,
 ) -> Element {
   let profiles_q = PROFILES.read();
-  let initial = match (active_profile_id(), profiles_q.value()) {
+  let name = match (active_profile_id(), profiles_q.value()) {
     (Some(id), Some(profiles)) => profiles
       .profiles
       .iter()
       .find(|profile| profile.id == id)
-      .and_then(|profile| profile.name.chars().next())
-      .map(|ch| ch.to_string())
+      .map(|profile| profile.name.clone())
       .unwrap_or_else(|| "?".to_string()),
     _ => "?".to_string(),
   };
 
   rsx! {
     div { class: "relative flex-none",
-      button {
-        class: "w-10 h-10 rounded-full flex items-center justify-center text-lg bg-nc-text text-nc-bg cursor-pointer hover:opacity-85",
-        onclick: move |_| popover_open.toggle(),
-        { initial }
-      }
+      UserAvatar { name, on_click: move |_| popover_open.toggle() }
       { popover_open.read().then(|| rsx! {
           // Clickaway backdrop — any click outside the popover closes it.
           div {
@@ -503,8 +569,7 @@ fn Sidebar() -> Element {
 
   rsx! {
     div {
-      class: "flex-none h-full border-l p-4 border-nc-border overflow-y-auto flex flex-col gap-3",
-      style: "width: {SIDEBAR_WIDTH_PX}px",
+      class: "flex-1 min-h-0 w-full border-nc-border md:border-l p-4 overflow-y-auto flex flex-col gap-3",
       { (!premise.trim().is_empty()).then(|| rsx! {
           CollapsibleSection { title: "Premise", default_open: false,
             Markdown { text: premise.clone(), class: "h-100 overflow-y-auto" }
@@ -802,7 +867,7 @@ fn ProfileDialog(props: ProfileDialogProps) -> Element {
       class: "fixed inset-0 z-50 flex items-center justify-center bg-black/50 cursor-default",
       onclick: move |_| props.on_close.call(()),
       div {
-        class: "flex flex-col gap-4 p-4 w-160 bg-nc-bg border rounded-md border-nc-border shadow-lg",
+        class: "flex flex-col gap-4 p-4 w-160 max-w-[calc(100vw-2rem)] max-h-[calc(100vh-2rem)] overflow-y-auto bg-nc-bg border rounded-md border-nc-border shadow-lg",
         onclick: move |ev: Event<MouseData>| ev.stop_propagation(),
         div { class: "text-lg", "Edit profile" }
         Field { label: "Name",

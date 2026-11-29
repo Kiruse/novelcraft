@@ -224,7 +224,7 @@ fn ConfirmDialog(props: ConfirmDialogProps) -> Element {
       class: "fixed inset-0 z-50 flex items-center justify-center bg-black/50 cursor-default",
       onclick: move |_| props.on_cancel.call(()),
       div {
-        class: "flex flex-col gap-4 p-4 w-96 bg-nc-bg border rounded-md border-nc-border shadow-lg",
+        class: "flex flex-col gap-4 p-4 w-96 max-w-[calc(100vw-2rem)] bg-nc-bg border rounded-md border-nc-border shadow-lg",
         onclick: move |ev: Event<MouseData>| ev.stop_propagation(),
         div { class: "flex flex-col gap-1",
           div { class: "text-lg", { props.message.clone() } }
