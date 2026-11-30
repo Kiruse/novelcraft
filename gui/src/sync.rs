@@ -18,6 +18,7 @@ use novelcraft_engine::game::session::SessionV2;
 use sha2::{Digest, Sha256};
 
 use crate::api::{SaveMeta, client};
+use crate::config::GuiConfig;
 use crate::error::GuiError;
 
 /// The AES-128 key length in bytes.
@@ -28,8 +29,13 @@ const KDF_ROUNDS: u32 = 600_000;
 /// Domain separator prepended to the salt, so the derived key is specific
 /// to this purpose and cannot be reused across protocols.
 const SALT_DOMAIN: &[u8] = b"NovelCraft save sync v1";
-/// Blob magic + format version. `NCS1` = NovelCraft sync, format 1.
-const MAGIC: &[u8; 4] = b"NCS1";
+/// Blob magic + format version of save blobs: `NCS1` = NovelCraft sync,
+/// format 1.
+const MAGIC_SAVES: &[u8; 4] = b"NCS1";
+/// Blob magic + format version of settings blobs: `NCT1` = NovelCraft
+/// seTtings sync, format 1. Distinct from [`MAGIC`], so a settings blob
+/// never decodes as a save and vice versa.
+const MAGIC_SETTINGS: &[u8; 4] = b"NCT1";
 /// AES-GCM nonce length in bytes.
 const NONCE_LEN: usize = 12;
 /// AES-GCM authentication tag length in bytes.
@@ -164,18 +170,40 @@ impl CloudSaves {
 pub fn encrypt_session(session: &SessionV2, key: &[u8; KEY_LEN]) -> Result<Vec<u8>, GuiError> {
   let plain = serde_json::to_vec(session)
     .map_err(|err| GuiError::Config(format!("failed to serialize the story: {err}")))?;
-  seal(&plain, key)
+  seal(&plain, key, MAGIC_SAVES)
 }
 
 /// Decrypt a blob back into a session. Fails on foreign/corrupted blobs
 /// and whenever the key differs from the one the blob was sealed with.
 pub fn decrypt_session(blob: &[u8], key: &[u8; KEY_LEN]) -> Result<SessionV2, GuiError> {
-  let plain = open(blob, key)?;
+  let plain = open(blob, key, MAGIC_SAVES)?;
   serde_json::from_slice(&plain)
     .map_err(|err| GuiError::Config(format!("save payload is not a valid story: {err}")))
 }
 
-fn seal(plain: &[u8], key: &[u8; KEY_LEN]) -> Result<Vec<u8>, GuiError> {
+/// Encrypt the serialized config (settings incl. character profiles) into
+/// an uploadable blob:
+/// `MAGIC_SETTINGS ‖ nonce ‖ AES-128-GCM ciphertext`.
+pub fn encrypt_settings(config: &GuiConfig, key: &[u8; KEY_LEN]) -> Result<Vec<u8>, GuiError> {
+  let plain = serde_json::to_vec(config)
+    .map_err(|err| GuiError::Config(format!("failed to serialize the settings: {err}")))?;
+  seal(&plain, key, MAGIC_SETTINGS)
+}
+
+/// Decrypt a settings blob back into a config. Fails on foreign/corrupted
+/// blobs and whenever the key differs from the one the blob was sealed
+/// with.
+pub fn decrypt_settings(blob: &[u8], key: &[u8; KEY_LEN]) -> Result<GuiConfig, GuiError> {
+  let plain = open(blob, key, MAGIC_SETTINGS)?;
+  serde_json::from_slice(&plain)
+    .map_err(|err| GuiError::Config(format!("settings payload is not a valid config: {err}")))
+}
+
+fn seal(
+  plain: &[u8],
+  key: &[u8; KEY_LEN],
+  magic: &[u8; 4],
+) -> Result<Vec<u8>, GuiError> {
   let cipher = Aes128Gcm::new(Key::<Aes128Gcm>::from_slice(key));
   let mut nonce = [0u8; NONCE_LEN];
   getrandom::fill(&mut nonce)
@@ -184,31 +212,32 @@ fn seal(plain: &[u8], key: &[u8; KEY_LEN]) -> Result<Vec<u8>, GuiError> {
     .encrypt(Nonce::from_slice(&nonce), plain)
     .map_err(|_| GuiError::Config("encryption failed".to_string()))?;
 
-  let mut blob = Vec::with_capacity(MAGIC.len() + NONCE_LEN + ciphertext.len());
-  blob.extend_from_slice(MAGIC);
+  let mut blob = Vec::with_capacity(magic.len() + NONCE_LEN + ciphertext.len());
+  blob.extend_from_slice(magic);
   blob.extend_from_slice(&nonce);
   blob.extend_from_slice(&ciphertext);
   Ok(blob)
 }
 
-fn open(blob: &[u8], key: &[u8; KEY_LEN]) -> Result<Vec<u8>, GuiError> {
-  let header = MAGIC.len() + NONCE_LEN;
-  if blob.len() < header + TAG_LEN || !blob.starts_with(MAGIC) {
-    return Err(GuiError::Config("not a NovelCraft save blob".to_string()));
+fn open(blob: &[u8], key: &[u8; KEY_LEN], magic: &[u8; 4]) -> Result<Vec<u8>, GuiError> {
+  let header = magic.len() + NONCE_LEN;
+  if blob.len() < header + TAG_LEN || !blob.starts_with(magic) {
+    return Err(GuiError::Config("not a NovelCraft sync blob".to_string()));
   }
   let cipher = Aes128Gcm::new(Key::<Aes128Gcm>::from_slice(key));
   cipher
-    .decrypt(Nonce::from_slice(&blob[MAGIC.len()..header]), &blob[header..])
+    .decrypt(Nonce::from_slice(&blob[magic.len()..header]), &blob[header..])
     .map_err(|_| {
       GuiError::Config(
-        "This save could not be decrypted — the account password likely changed since it was uploaded."
+        "This blob could not be decrypted — the account password likely changed since it was uploaded."
           .to_string(),
       )
     })
 }
 
-/// `GET /saves` + download & decrypt every occupied slot into slot→story
-/// metadata, auto-syncing on the way: a decrypted story that is absent
+/// `GET /sync/saves` + download & decrypt every occupied slot into
+/// slot→story metadata, auto-syncing on the way: a decrypted story that is
+/// absent
 /// locally — or whose cloud copy is younger than the local one — is
 /// written to disk and reported in [`CloudSaves::pulled`]. Pass the engine's
 /// active session id in `skip_pull` to leave its file alone (the engine
@@ -327,5 +356,25 @@ mod tests {
 
     assert!(decrypt_session(b"garbage", &key).is_err());
     assert!(decrypt_session(&[], &key).is_err());
+  }
+
+  #[test]
+  fn settings_roundtrip() {
+    let config = GuiConfig::default();
+    let key = derive_key("2026-01-01T00:00:00Z", "hunter2").unwrap();
+    let blob = encrypt_settings(&config, &key).unwrap();
+    let restored = decrypt_settings(&blob, &key).unwrap();
+    assert_eq!(restored.base.system_prompt, config.base.system_prompt);
+    assert_eq!(restored.base.profiles, config.base.profiles);
+    assert_eq!(restored.onboarded, config.onboarded);
+  }
+
+  #[test]
+  fn settings_and_save_blobs_are_not_interchangeable() {
+    let config = GuiConfig::default();
+    let session = SessionV2::default();
+    let key = derive_key("2026-01-01T00:00:00Z", "hunter2").unwrap();
+    assert!(decrypt_session(&encrypt_settings(&config, &key).unwrap(), &key).is_err());
+    assert!(decrypt_settings(&encrypt_session(&session, &key).unwrap(), &key).is_err());
   }
 }

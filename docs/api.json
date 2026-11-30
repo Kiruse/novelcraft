@@ -789,7 +789,7 @@
         ]
       }
     },
-    "/saves": {
+    "/sync/saves": {
       "get": {
         "tags": [
           "saves"
@@ -840,7 +840,7 @@
           "saves"
         ],
         "summary": "Push a save into the first free slot",
-        "description": "Stores the request body as an opaque (end-to-end encrypted) save blob in the lowest free slot (1, then 2, then 3) and reports which slot it landed in. When all three slots are occupied the push is rejected; overwrite a slot explicitly with `PUT /saves/{slot}` instead.",
+        "description": "Stores the request body as an opaque (end-to-end encrypted) save blob in the lowest free slot (1, then 2, then 3) and reports which slot it landed in. When all three slots are occupied the push is rejected; overwrite a slot explicitly with `PUT /sync/saves/{slot}` instead.",
         "operationId": "savesPush",
         "requestBody": {
           "content": {
@@ -907,7 +907,7 @@
         ]
       }
     },
-    "/saves/{slot}": {
+    "/sync/saves/{slot}": {
       "get": {
         "tags": [
           "saves"
@@ -1052,6 +1052,158 @@
             }
           },
           "404": {
+            "description": "The uniform error shape of every non-2xx response:\n `{\"error\": \"<safe public message>\"}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The uniform error shape of every non-2xx response:\n `{\"error\": \"<safe public message>\"}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/sync/settings": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Fetch the settings blob",
+        "description": "The raw end-to-end-encrypted settings blob; a 404 while nothing is stored.",
+        "operationId": "settingsGet",
+        "responses": {
+          "200": {
+            "description": "byte stream",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "401": {
+            "description": "The uniform error shape of every non-2xx response:\n `{\"error\": \"<safe public message>\"}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The uniform error shape of every non-2xx response:\n `{\"error\": \"<safe public message>\"}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The uniform error shape of every non-2xx response:\n `{\"error\": \"<safe public message>\"}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Write the settings blob",
+        "description": "Creates or overwrites the user's settings blob (last write wins). Arbitrary opaque content up to 5 KiB.",
+        "operationId": "settingsPut",
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {}
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Metadata of the settings blob — the same contract as [`SaveMeta`]\n without the slot (there is exactly one settings blob per user).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsMeta"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The uniform error shape of every non-2xx response:\n `{\"error\": \"<safe public message>\"}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The uniform error shape of every non-2xx response:\n `{\"error\": \"<safe public message>\"}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The uniform error shape of every non-2xx response:\n `{\"error\": \"<safe public message>\"}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Delete the settings blob",
+        "description": "Removes the settings blob. Idempotent: an unset setting answers 204 as well.",
+        "operationId": "settingsDelete",
+        "responses": {
+          "204": {
+            "description": "no content"
+          },
+          "401": {
             "description": "The uniform error shape of every non-2xx response:\n `{\"error\": \"<safe public message>\"}`.",
             "content": {
               "application/json": {
@@ -1671,6 +1823,27 @@
         },
         "required": [
           "username"
+        ]
+      },
+      "SettingsMeta": {
+        "description": "Metadata of the settings blob — the same contract as [`SaveMeta`]\n without the slot (there is exactly one settings blob per user).",
+        "type": "object",
+        "properties": {
+          "size_bytes": {
+            "description": "Blob size in bytes (at most 5 KiB).",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "updated_at": {
+            "description": "When the server last wrote the settings.",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "size_bytes",
+          "updated_at"
         ]
       },
       "TokenPair": {

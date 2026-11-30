@@ -810,3 +810,84 @@ pub async fn restore_save(id: String) {
     }
   }
 }
+
+// ── Settings sync ────────────────────────────────────────────────────────────
+
+/// Encrypt the current config (settings incl. character profiles) into the
+/// uploadable settings blob. Requires the sync key — signed-in accounts
+/// only.
+async fn encrypt_current_settings() -> Result<Vec<u8>, GuiError> {
+  let key = sync::current_key()?;
+  let config = CONFIG
+    .read()
+    .value()
+    .cloned()
+    .ok_or_else(|| GuiError::Config("no config is loaded".to_string()))?;
+  sync::encrypt_settings(&config, &key)
+}
+
+/// Upload the current config (settings incl. character profiles) to the
+/// account's cloud settings blob, replacing whatever is stored. Toasts on
+/// the outcome.
+pub async fn push_settings() {
+  match encrypt_current_settings().await {
+    Ok(blob) => match api::client().write_settings(blob).await {
+      Ok(_) => push_toast(Toast::success("Settings synced to the cloud")),
+      Err(err) => {
+        error!("Failed to upload the settings: {err}");
+        push_toast(Toast::error(format!("Failed to sync the settings: {err}")));
+      }
+    },
+    Err(err) => {
+      error!("Failed to prepare the settings sync: {err}");
+      push_toast(Toast::error(err.to_string()));
+    }
+  }
+}
+
+/// Restore the config (settings incl. character profiles) from the
+/// account's cloud settings blob and persist it locally — an info toast
+/// while the account has no cloud settings yet. Toasts on the outcome.
+pub async fn pull_settings() {
+  let res: Result<Option<GuiConfig>, GuiError> = async {
+    let key = sync::current_key()?;
+    let Some(blob) = api::client().settings_blob().await? else {
+      return Ok(None);
+    };
+    Ok(Some(sync::decrypt_settings(&blob, &key)?))
+  }
+  .await;
+
+  match res {
+    Ok(Some(config)) => match save_config(config).await {
+      Ok(()) => push_toast(Toast::success("Settings restored from the cloud")),
+      Err(err) => {
+        error!("Failed to persist the restored settings: {err}");
+        push_toast(Toast::error(format!("Failed to restore the settings: {err}")));
+      }
+    },
+    Ok(None) => push_toast(Toast::info("The account has no cloud settings yet")),
+    Err(err) => {
+      error!("Failed to restore the settings: {err}");
+      push_toast(Toast::error(err.to_string()));
+    }
+  }
+}
+
+/// Best-effort settings push for onboarding: uploads the freshly saved
+/// config as the account's first cloud settings blob when signed in; a
+/// silent no-op otherwise (the sync key exists only for signed-in
+/// accounts).
+pub async fn push_initial_settings() {
+  if AUTH.read().user.is_none() {
+    return;
+  }
+  match encrypt_current_settings().await {
+    Ok(blob) => {
+      if let Err(err) = api::client().write_settings(blob).await {
+        warn!("Failed to push the initial settings: {err}");
+      }
+    }
+    Err(err) => warn!("Failed to prepare the initial settings push: {err}"),
+  }
+}

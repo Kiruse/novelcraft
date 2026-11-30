@@ -106,10 +106,21 @@ pub struct SaveMeta {
   pub updated_at: String,
 }
 
-/// The occupied save slots (`GET /saves`).
+/// The occupied save slots (`GET /sync/saves`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SavesResponse {
   pub saves: Vec<SaveMeta>,
+}
+
+/// Metadata of the settings blob (`PUT /sync/settings`) — the same
+/// contract as [`SaveMeta`] without the slot (there is exactly one
+/// settings blob per user).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SettingsMeta {
+  /// Blob size in bytes (at most 5 KiB).
+  pub size_bytes: u64,
+  /// When the server last wrote the settings (RFC3339).
+  pub updated_at: String,
 }
 
 /// One entry of the supported-models list (`GET /models`).
@@ -448,34 +459,35 @@ impl ApiClient {
     .await
   }
 
-  // ---- saves ----
+  // ---- sync: saves ----
 
-  /// `GET /saves` — the occupied save slots, ascending by slot number.
+  /// `GET /sync/saves` — the occupied save slots, ascending by slot number.
   pub async fn list_saves(&self) -> Result<SavesResponse, GuiError> {
     auth_refresh(|| async move {
-      send(self.authed(reqwest::Method::GET, "/saves")?).await
+      send(self.authed(reqwest::Method::GET, "/sync/saves")?).await
     })
     .await
   }
 
-  /// `POST /saves` — stores the (opaque, end-to-end encrypted) blob in the
-  /// lowest free slot; rejected with 409 when all three are occupied —
-  /// overwrite a slot explicitly with [`ApiClient::write_save`] instead.
+  /// `POST /sync/saves` — stores the (opaque, end-to-end encrypted) blob
+  /// in the lowest free slot; rejected with 409 when all three are
+  /// occupied — overwrite a slot explicitly with [`ApiClient::write_save`]
+  /// instead.
   pub async fn push_save(&self, blob: Vec<u8>) -> Result<SaveMeta, GuiError> {
     auth_refresh(move || {
       let blob = blob.clone();
       async move {
-        send(octet(self.authed(reqwest::Method::POST, "/saves")?, blob)).await
+        send(octet(self.authed(reqwest::Method::POST, "/sync/saves")?, blob)).await
       }
     })
     .await
   }
 
-  /// `GET /saves/{slot}` — the raw end-to-end-encrypted blob.
+  /// `GET /sync/saves/{slot}` — the raw end-to-end-encrypted blob.
   pub async fn save_blob(&self, slot: u8) -> Result<Vec<u8>, GuiError> {
     auth_refresh(|| async move {
       let response = self
-        .authed(reqwest::Method::GET, &format!("/saves/{slot}"))?
+        .authed(reqwest::Method::GET, &format!("/sync/saves/{slot}"))?
         .send()
         .await
         .map_err(|e| GuiError::Api(e.to_string()))?;
@@ -493,14 +505,14 @@ impl ApiClient {
     .await
   }
 
-  /// `PUT /saves/{slot}` — creates or overwrites the slot (last write
+  /// `PUT /sync/saves/{slot}` — creates or overwrites the slot (last write
   /// wins). Slots are 1-3.
   pub async fn write_save(&self, slot: u8, blob: Vec<u8>) -> Result<SaveMeta, GuiError> {
     auth_refresh(move || {
       let blob = blob.clone();
       async move {
         send(octet(
-          self.authed(reqwest::Method::PUT, &format!("/saves/{slot}"))?,
+          self.authed(reqwest::Method::PUT, &format!("/sync/saves/{slot}"))?,
           blob,
         ))
         .await
@@ -509,11 +521,60 @@ impl ApiClient {
     .await
   }
 
-  /// `DELETE /saves/{slot}` — releases the slot; idempotent, an empty slot
-  /// answers 204 as well.
+  /// `DELETE /sync/saves/{slot}` — releases the slot; idempotent, an empty
+  /// slot answers 204 as well.
   pub async fn delete_save(&self, slot: u8) -> Result<(), GuiError> {
     auth_refresh(|| async move {
-      send_empty(self.authed(reqwest::Method::DELETE, &format!("/saves/{slot}"))?).await
+      send_empty(self.authed(reqwest::Method::DELETE, &format!("/sync/saves/{slot}"))?).await
+    })
+    .await
+  }
+
+  // ---- sync: settings ----
+
+  /// `GET /sync/settings` — the raw end-to-end-encrypted settings blob;
+  /// `Ok(None)` while nothing is stored (the endpoint answers 404).
+  pub async fn settings_blob(&self) -> Result<Option<Vec<u8>>, GuiError> {
+    auth_refresh(|| async move {
+      let response = self
+        .authed(reqwest::Method::GET, "/sync/settings")?
+        .send()
+        .await
+        .map_err(|e| GuiError::Api(e.to_string()))?;
+      if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+      }
+      if !response.status().is_success() {
+        return Err(api_error(response).await);
+      }
+      Ok(Some(
+        response
+          .bytes()
+          .await
+          .map_err(|e| GuiError::Api(e.to_string()))?
+          .to_vec(),
+      ))
+    })
+    .await
+  }
+
+  /// `PUT /sync/settings` — creates or overwrites the settings blob (last
+  /// write wins). Arbitrary opaque content up to 5 KiB.
+  pub async fn write_settings(&self, blob: Vec<u8>) -> Result<SettingsMeta, GuiError> {
+    auth_refresh(move || {
+      let blob = blob.clone();
+      async move {
+        send(octet(self.authed(reqwest::Method::PUT, "/sync/settings")?, blob)).await
+      }
+    })
+    .await
+  }
+
+  /// `DELETE /sync/settings` — removes the settings blob; idempotent, an
+  /// unset blob answers 204 as well.
+  pub async fn delete_settings(&self) -> Result<(), GuiError> {
+    auth_refresh(|| async move {
+      send_empty(self.authed(reqwest::Method::DELETE, "/sync/settings")?).await
     })
     .await
   }

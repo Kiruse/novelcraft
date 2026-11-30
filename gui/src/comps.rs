@@ -8,6 +8,7 @@ use tw_merge::tw_merge;
 
 use crate::api;
 use crate::auth::{self, AUTH};
+use crate::engine;
 use crate::error::GuiError;
 use crate::events::QUILLS;
 use crate::markdown::{self, Block, Segment};
@@ -904,6 +905,54 @@ pub fn UserAvatar(props: UserAvatarProps) -> Element {
   }
 }
 
+/// Compact bordered icon button showing a cloud with an arrow — down for
+/// pulling the account's cloud settings onto this device, up for pushing
+/// the local settings to the cloud. Shared by the Settings screen's
+/// cloud-sync section and the [`UserBox`] popover.
+#[derive(Props, Clone, PartialEq)]
+pub struct CloudSyncButtonProps {
+  /// `true` renders the upload (cloud-with-up-arrow) icon.
+  upload: bool,
+  on_click: EventHandler,
+}
+
+#[component]
+pub fn CloudSyncButton(props: CloudSyncButtonProps) -> Element {
+  // Feather's download-cloud / upload-cloud glyphs, spelled out as paths —
+  // the Tailwind scanner needs literal classes and rsx takes plain SVG.
+  let (title, arrow) = if props.upload {
+    (
+      "Push the settings to the cloud",
+      "M16 16l-4-4-4 4M12 12v9",
+    )
+  } else {
+    (
+      "Restore the settings from the cloud",
+      "M8 17l4 4 4-4M12 12v9",
+    )
+  };
+
+  rsx! {
+    button {
+      class: "p-1.5 rounded-sm border border-nc-border text-nc-text cursor-pointer \
+              hover:bg-nc-text/10 hover:border-nc-label",
+      title,
+      onclick: move |_| props.on_click.call(()),
+      svg {
+        class: "w-4 h-4",
+        view_box: "0 0 24 24",
+        fill: "none",
+        stroke: "currentColor",
+        stroke_width: "2",
+        stroke_linecap: "round",
+        stroke_linejoin: "round",
+        path { d: arrow }
+        path { d: "M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29" }
+      }
+    }
+  }
+}
+
 /// Account control at the rightmost of the title bar: a plain login button
 /// when signed out, or a [`UserAvatar`] (first character of the username,
 /// falling back to the email) opening a popover with the account details,
@@ -917,6 +966,17 @@ pub fn UserBox() -> Element {
   let logout = move |_| {
     spawn(async move {
       auth::logout().await;
+    });
+  };
+
+  let pull_settings = move |_| {
+    spawn(async move {
+      engine::pull_settings().await;
+    });
+  };
+  let push_settings = move |_| {
+    spawn(async move {
+      engine::push_settings().await;
     });
   };
 
@@ -937,6 +997,15 @@ pub fn UserBox() -> Element {
                     div { class: "flex flex-col w-full",
                       div { class: "truncate", { label.clone() } }
                       div { class: "text-sm text-nc-label truncate", { user.email.clone() } }
+                    }
+                    // Placeholder menu item — not wired to any screen yet;
+                    // the sync buttons do the actual work.
+                    div { class: "flex flex-row items-center justify-between w-full",
+                      div { class: "text-nc-label", "Cloud Sync" }
+                      div { class: "flex flex-row gap-1",
+                        CloudSyncButton { upload: false, on_click: pull_settings }
+                        CloudSyncButton { upload: true, on_click: push_settings }
+                      }
                     }
                     QuillsBox { class: "w-full" }
                     Button { label: "Log out", variant: BtnVariant::Secondary, on_click: logout }

@@ -52,6 +52,10 @@ pub fn Onboarding() -> Element {
       if let Err(err) = engine::save_config(config).await {
         error!("Failed to save config during onboarding: {err}");
         push_toast(Toast::error("Failed to save — please try again"));
+      } else {
+        // Signed-in installs push the choices so far as the account's
+        // first cloud settings — best-effort, silent when signed out.
+        engine::push_initial_settings().await;
       }
     });
   };

@@ -1,7 +1,10 @@
 use dioxus::prelude::*;
 use novelcraft_engine::config::{ModelPurpose, DEFAULT_SYSTEM_PROMPT};
 
-use crate::comps::{Button, BtnVariant, Field, ModelFields, ModelGroup, Screen, INPUT_CLASS};
+use crate::comps::{
+  Button, BtnVariant, CloudSyncButton, Field, FieldGroup, ModelFields, ModelGroup, Screen,
+  INPUT_CLASS,
+};
 use crate::engine;
 use crate::state::{CONFIG, META, Query};
 use crate::toast::{push_toast, Toast};
@@ -79,8 +82,29 @@ pub fn Settings() -> Element {
     });
   };
 
+  // Cloud settings sync — on-demand only, via the two icon buttons below.
+  let pull_cloud_settings = move |_| {
+    spawn(async move {
+      engine::pull_settings().await;
+    });
+  };
+  let push_cloud_settings = move |_| {
+    spawn(async move {
+      engine::push_settings().await;
+    });
+  };
+
   rsx! {
     Screen { title: "Settings", navback: true,
+      FieldGroup { label: "Cloud Sync",
+        div { class: "text-sm text-nc-text/80",
+          "Sync only happens on demand — nothing is uploaded automatically. The sync includes your settings and character profiles; stories sync separately per story."
+        }
+        div { class: "flex flex-row justify-end gap-2",
+          CloudSyncButton { upload: false, on_click: pull_cloud_settings }
+          CloudSyncButton { upload: true, on_click: push_cloud_settings }
+        }
+      }
       Field { label: "Max Agent Steps",
         hint: "The agent may produce reasoning & game logic steps before generating story for you. This limits how many steps it may take to avoid an infinite loop.",
         input {
