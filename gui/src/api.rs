@@ -135,6 +135,16 @@ impl ModelsResponse {
   }
 }
 
+/// Service-wide facts the official client shouldn't hard-code
+/// (`GET /meta`): the default system prompt conversations start with and
+/// its version — bumped whenever the prompt's meaning changes, so clients
+/// can notice and re-fetch.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MetaResponse {
+  pub default_system_prompt: String,
+  pub default_system_prompt_version: u64,
+}
+
 /// `POST /auth/forgot-password` — always answers 202.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Accepted {
@@ -291,6 +301,15 @@ impl ApiClient {
   /// pickers.
   pub async fn list_models(&self) -> Result<ModelsResponse, GuiError> {
     send(self.request(reqwest::Method::GET, "/models")).await
+  }
+
+  // ---- meta (public) ----
+
+  /// `GET /meta` — service-wide metadata: the current default system
+  /// prompt and its version. Public so signed-out clients (onboarding)
+  /// can fetch it.
+  pub async fn meta(&self) -> Result<MetaResponse, GuiError> {
+    send(self.request(reqwest::Method::GET, "/meta")).await
   }
 
   // ---- auth ----

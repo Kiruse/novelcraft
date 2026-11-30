@@ -3,11 +3,14 @@ use novelcraft_engine::config::{ModelPurpose, DEFAULT_SYSTEM_PROMPT};
 
 use crate::comps::{Button, BtnVariant, Field, ModelFields, ModelGroup, Screen, INPUT_CLASS};
 use crate::engine;
-use crate::state::{Query, CONFIG};
+use crate::state::{CONFIG, META, Query};
 use crate::toast::{push_toast, Toast};
 
 #[component]
 pub fn Settings() -> Element {
+  // Keep the service metadata fresh so the system prompt's Reset button
+  // restores the server's current default.
+  use_hook(engine::refresh_meta);
   let mut steps = use_signal(String::new);
   let mut system_prompt = use_signal(String::new);
   let mut threshold = use_signal(String::new);
@@ -106,7 +109,15 @@ pub fn Settings() -> Element {
         action: rsx! {
           button {
             class: "ml-auto px-2 py-0.5 text-sm rounded-sm border border-nc-border text-nc-text cursor-pointer hover:bg-nc-text/10 hover:border-nc-label",
-            onclick: move |_| system_prompt.set(DEFAULT_SYSTEM_PROMPT.trim().to_string()),
+            onclick: move |_| {
+              // The server's default supersedes the compiled-in one;
+              // offline, the static default is the best we know.
+              let default = META.read()
+                .value()
+                .map(|meta| meta.default_system_prompt.trim().to_string())
+                .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.trim().to_string());
+              system_prompt.set(default);
+            },
             "Reset"
           }
         },

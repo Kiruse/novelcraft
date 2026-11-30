@@ -488,6 +488,149 @@
         }
       }
     },
+    "/models": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "The supported inference models",
+        "description": "OpenAI-shaped list of every model the completions endpoint accepts. Public — anonymous clients may render model pickers.",
+        "operationId": "chatModels",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chat/completions": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Create a chat completion (OpenAI-compatible proxy)",
+        "description": "Proxies to OpenRouter and settles the cost in quills: 1.00 quill is held before generation, the hold converts into the actual usage cost plus a 50% margin once OpenRouter reports it, and the difference is refunded. Requires a balance of at least 1.00 quills; the balance may go slightly negative by design. Pass `stream: true` for an SSE passthrough. Set the `X-Chat-Session` header to accumulate an agent loop's rounds into a single ledger record.",
+        "operationId": "chatCompletions",
+        "requestBody": {
+          "description": "The curated subset of the OpenAI chat request we accept. Unknown fields\n are ignored (serde default) — compatibility stays loose on read, tight\n on forward.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatCompletionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiErrorBody"
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/events": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Stream the account's events over SSE",
+        "description": "A server-sent event stream of the account's events; only the authenticated user's events are delivered. Today the only event is `quills` — the balance changed — with the new balance as the `data` payload (rounded to 2 decimals, like every other balance response). Delivery is best-effort: reconnecting clients should re-fetch the balance, and since every event carries full state, a missed event self-heals on the next one.",
+        "operationId": "eventsStream",
+        "responses": {
+          "200": {
+            "description": "The event stream — see the operation description.",
+            "content": {
+              "text/event-stream": {}
+            }
+          },
+          "401": {
+            "description": "The uniform error shape of every non-2xx response:\n `{\"error\": \"<safe public message>\"}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/meta": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "General NovelCraft metadata",
+        "description": "Service-wide facts the client shouldn't hard-code. Today: the default system prompt the official client starts chat conversations with, and its current version.",
+        "operationId": "getMeta",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/quills": {
       "get": {
         "tags": [
@@ -634,94 +777,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/models": {
-      "get": {
-        "tags": [
-          "chat"
-        ],
-        "summary": "The supported inference models",
-        "description": "OpenAI-shaped list of every model the completions endpoint accepts. Public — anonymous clients may render model pickers.",
-        "operationId": "chatModels",
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ModelsResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/chat/completions": {
-      "post": {
-        "tags": [
-          "chat"
-        ],
-        "summary": "Create a chat completion (OpenAI-compatible proxy)",
-        "description": "Proxies to OpenRouter and settles the cost in quills: 1.00 quill is held before generation, the hold converts into the actual usage cost plus a 50% margin once OpenRouter reports it, and the difference is refunded. Requires a balance of at least 1.00 quills; the balance may go slightly negative by design. Pass `stream: true` for an SSE passthrough. Set the `X-Chat-Session` header to accumulate an agent loop's rounds into a single ledger record.",
-        "operationId": "chatCompletions",
-        "requestBody": {
-          "description": "The curated subset of the OpenAI chat request we accept. Unknown fields\n are ignored (serde default) — compatibility stays loose on read, tight\n on forward.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChatCompletionRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": true
-              }
-            }
-          },
-          "400": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OpenAiErrorBody"
-                }
-              }
-            }
-          },
-          "402": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OpenAiErrorBody"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OpenAiErrorBody"
                 }
               }
             }
@@ -1007,39 +1062,6 @@
             }
           },
           "503": {
-            "description": "The uniform error shape of every non-2xx response:\n `{\"error\": \"<safe public message>\"}`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/events": {
-      "get": {
-        "tags": [
-          "events"
-        ],
-        "summary": "Stream the account's events over SSE",
-        "description": "A server-sent event stream of the account's events; only the authenticated user's events are delivered. Today the only event is `quills` — the balance changed — with the new balance as the `data` payload (rounded to 2 decimals, like every other balance response). Delivery is best-effort: reconnecting clients should re-fetch the balance, and since every event carries full state, a missed event self-heals on the next one.",
-        "operationId": "eventsStream",
-        "responses": {
-          "200": {
-            "description": "The event stream — see the operation description.",
-            "content": {
-              "text/event-stream": {}
-            }
-          },
-          "401": {
             "description": "The uniform error shape of every non-2xx response:\n `{\"error\": \"<safe public message>\"}`.",
             "content": {
               "application/json": {
@@ -1430,6 +1452,21 @@
           "email",
           "password"
         ]
+      },
+      "MetaResponse": {
+        "type": "object",
+        "properties": {
+          "default_system_prompt": {
+            "description": "The default system prompt the official client starts chat\n conversations with.",
+            "type": "string"
+          },
+          "default_system_prompt_version": {
+            "description": "The prompt's current version — bumped whenever the prompt's meaning\n changes, so clients can notice and re-fetch.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        }
       },
       "ModelEntry": {
         "type": "object",

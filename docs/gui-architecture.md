@@ -38,7 +38,7 @@ gui/
         ├── comps.rs             # Shared components (Screen, Button, Chip, Field, …)
         ├── markdown.rs          # Markdown-like parser (streaming-safe subset, unit tested)
         ├── titlebar.rs          # Window chrome — custom title bar + resize handles
-        ├── api.rs               # NovelCraft API client (docs/api.json — inspirations, models, auth, quills, saves, events; /chat/* excluded)
+        ├── api.rs               # NovelCraft API client (docs/api.json — meta, inspirations, models, auth, quills, saves, events; /chat/* excluded)
         ├── error.rs             # GuiError (thiserror): Engine/Api variants
         └── screens/             # One module per screen + Route enum (mod.rs)
             ├── mod.rs           # Route enum (Routable) + go_back()
@@ -81,7 +81,9 @@ pub enum Route {
 
 ### Onboarding
 
-First-boot onboarding (`gui/src/screens/onboarding.rs`) is deliberately **not a route**: while `config.onboarded` is `false`, the `App` component (`gui/src/main.rs`) renders `Onboarding` instead of the router — there is nothing to navigate back to, and no deep link can escape it. Two steps: (1) the local-first pitch — open source (with a link to `github.com/kiruse/novelcraft`), everything on-device, online features strictly opt-in; (2) model config reusing the shared `ModelGroup` components — the recommended default is `Login` (NovelCraft's hosted inference, authenticated with the signed-in account's session token), and any `API Key` model can point at any OpenAI-compatible endpoint (e.g. OpenRouter or a local llama.cpp server). "Start Playing" writes the models into the config, sets `onboarded: true`, and calls `engine::save_config` — the republished `CONFIG` flips the App gate, which then mounts the router. Existing config files predating the GUI-owned flag carry `onboarded: true` via `#[serde(default)]`, so they never re-onboard. The Settings screen exposes a "Reset Onboarding" button that saves the config with `onboarded: false`, re-entering the flow the same way.
+First-boot onboarding (`gui/src/screens/onboarding.rs`) is deliberately **not a route**: while `config.onboarded` is `false`, the `App` component (`gui/src/main.rs`) renders `Onboarding` instead of the router — there is nothing to navigate back to, and no deep link can escape it. Two steps: (1) the local-first pitch — open source (with a link to `github.com/kiruse/novelcraft`), everything on-device, online features strictly opt-in; (2) model config reusing the shared `ModelGroup` components — the recommended default is `Login` (NovelCraft's hosted inference, authenticated with the signed-in account's session token), and any `API Key` model can point at any OpenAI-compatible endpoint (e.g. OpenRouter or a local llama.cpp server). "Start Playing" writes the models into the config, sets `onboarded: true`, fetches the service metadata (`GET /meta` — best-effort: on success the server's `default_system_prompt` supersedes the compiled-in one and its version is recorded as `GuiConfig.seen_system_prompt_version`; offline installs keep the static default with no seen version), and calls `engine::save_config` — the republished `CONFIG` flips the App gate, which then mounts the router. Existing config files predating the GUI-owned flag carry `onboarded: true` via `#[serde(default)]`, so they never re-onboard. The Settings screen exposes a "Reset Onboarding" button that saves the config with `onboarded: false`, re-entering the flow the same way.
+
+**Default system prompt updates** — the compiled-in `DEFAULT_SYSTEM_PROMPT` is only the offline fallback; the server's version (`GET /meta`, published into the `META` signal by `engine::refresh_meta`) is the source of truth. Home fetches the meta on every entry, and when the server's `default_system_prompt_version` differs from `GuiConfig.seen_system_prompt_version`, an orange-bordered notice box between "Create Vignette" and "Sessions" offers **Apply** (adopt the new prompt) or **Ignore** (keep the current one) — both record the seen version, so the notice doesn't reappear. Settings' system-prompt "Reset" button restores the server's default when the meta is loaded, falling back to the compiled-in constant otherwise.
 
 ### Auth — Social API Account
 
@@ -121,6 +123,7 @@ pub enum Query<T> {
 | Signal | Type | Purpose |
 |--------|------|---------|
 | `CONFIG` | `Query<NovelCraftConfig>` | Engine config (seeds from `BOOT_CONFIG`) |
+| `META` | `Query<MetaResponse>` | Service metadata (`GET /meta`) — the default system prompt & its version, driving Home's prompt update notice |
 | `PROFILES` | `Query<Profiles>` | Profiles snapshot + active profile ID |
 | `SESSIONS` | `Query<Vec<SessionV2>>` | Session list (metadata only) |
 | `SAVES` | `Query<CloudSaves>` | The account's cloud saves — slot → story metadata, decrypted locally, with the fetch timestamp |
@@ -150,6 +153,7 @@ Engine operations are `pub async fn`s that lock the engine, call it, publish res
 // fire-and-forget refreshes (spawn internally, generation-guarded)
 engine::refresh_sessions();
 engine::refresh_saves();   // no-op while signed out
+engine::refresh_meta();    // service metadata (GET /meta), best-effort
 
 // cloud save sync (see "Cloud Save Sync")
 engine::upload_save(id, slot).await;   // encrypt + write; moves the story's old slot

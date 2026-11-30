@@ -4,14 +4,18 @@ use novelcraft_engine::game::session::SessionV2;
 use super::Route;
 
 use crate::auth::AUTH;
-use crate::comps::{Loading, Markdown, Screen};
+use crate::comps::{BtnVariant, Button, Loading, Markdown, Screen};
 use crate::engine;
-use crate::state::{Query, SESSIONS, SAVES};
+use crate::state::{CONFIG, META, Query, SESSIONS, SAVES};
 use crate::sync::CloudSaves;
+use crate::toast::{Toast, push_toast};
 
 #[component]
 pub fn Home() -> Element {
   use_hook(engine::refresh_sessions);
+  // Service metadata (default system prompt & version) — the update
+  // notice below compares it against the config's last seen version.
+  use_hook(engine::refresh_meta);
 
   // Fetch the cloud saves on every Home entry & whenever auth session changes.
   use_effect(move || {
@@ -26,6 +30,7 @@ pub fn Home() -> Element {
   rsx! {
     Screen { title: "NovelCraft",
       CreateVignette {}
+      PromptUpdateNotice {}
       div { class: "flex flex-col gap-1 w-full",
         div { class: "text-2xl", "Sessions" }
         { signed_in.then(|| rsx! { SyncStatus { saves: saves_q.clone() } }) }
@@ -149,6 +154,60 @@ fn CreateVignette() -> Element {
       div {
         class: "text-nc-label",
         "Vignettes are free-form stories that don't follow any template. They resemble most closely what you get from other story generator platforms."
+      }
+    }
+  }
+}
+
+/// Update notice between "Create Vignette" and "Sessions": when the
+/// server's current default system prompt version differs from the last
+/// seen one (see `GuiConfig.seen_system_prompt_version`), the player can
+/// apply the new prompt or ignore it — either way the seen version is
+/// recorded so the notice doesn't reappear. Renders nothing until the
+/// meta fetch resolves or when the versions already match.
+#[component]
+fn PromptUpdateNotice() -> Element {
+  let meta = META.read().value().cloned();
+  let Some(meta) = meta else { return rsx! {} };
+  let seen = CONFIG.read().value().and_then(|config| config.seen_system_prompt_version);
+  if seen == Some(meta.default_system_prompt_version) {
+    return rsx! {};
+  }
+
+  let version = meta.default_system_prompt_version;
+  let prompt = meta.default_system_prompt.trim().to_string();
+
+  let apply = move |_| {
+    let mut config = CONFIG.read().value().cloned().unwrap_or_default();
+    config.system_prompt = prompt.clone();
+    config.seen_system_prompt_version = Some(version);
+    spawn(async move {
+      if let Err(err) = engine::save_config(config).await {
+        error!("Failed to apply the new system prompt: {err}");
+        push_toast(Toast::error("Failed to apply the new prompt"));
+      }
+    });
+  };
+  let ignore = move |_| {
+    let mut config = CONFIG.read().value().cloned().unwrap_or_default();
+    config.seen_system_prompt_version = Some(version);
+    spawn(async move {
+      if let Err(err) = engine::save_config(config).await {
+        error!("Failed to ignore the new system prompt: {err}");
+        push_toast(Toast::error("Failed to save the config"));
+      }
+    });
+  };
+
+  rsx! {
+    div { class: "w-full p-3 flex flex-col gap-2 border rounded-md border-nc-label bg-nc-label/10 text-left",
+      div { class: "text-nc-label", "New Dungeon Master prompt available" }
+      div { class: "text-sm",
+        "The default system prompt was updated to version {version}. Apply it to adopt the new Dungeon Master behavior, or ignore to keep your current prompt."
+      }
+      div { class: "flex flex-row gap-2",
+        Button { label: "Apply", variant: BtnVariant::Primary, on_click: apply }
+        Button { label: "Ignore", variant: BtnVariant::Secondary, on_click: ignore }
       }
     }
   }

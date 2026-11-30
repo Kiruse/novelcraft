@@ -24,6 +24,13 @@ pub struct GuiConfig {
   /// re-onboarded.
   #[serde(default = "GuiConfig::default_onboarded")]
   pub onboarded: bool,
+  /// Version of the server's default system prompt (`GET /meta`) last
+  /// seen on this device — `None` until the first successful fetch (the
+  /// end of onboarding fetches it). Home compares it against the server's
+  /// current version to surface prompt updates; both applying and
+  /// ignoring an update record the version here.
+  #[serde(default)]
+  pub seen_system_prompt_version: Option<u64>,
 }
 
 impl GuiConfig {

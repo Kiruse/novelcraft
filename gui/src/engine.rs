@@ -16,7 +16,7 @@ use crate::auth::AUTH;
 use crate::config::GuiConfig;
 use crate::error::GuiError;
 use crate::sync;
-use crate::state::{Profiles, Query, CONFIG, CONTEXT_USAGE, PREMISE_PAGE, PROFILES, REASONING, SAVES, SESSION, SESSIONS, STREAM, TURN, TURN_INDEX};
+use crate::state::{Profiles, Query, CONFIG, CONTEXT_USAGE, META, PREMISE_PAGE, PROFILES, REASONING, SAVES, SESSION, SESSIONS, STREAM, TURN, TURN_INDEX};
 use crate::toast::{push_toast, Toast};
 
 static ENGINE: OnceLock<Arc<Mutex<NovelCraftEngine<GuiConfig>>>> = OnceLock::new();
@@ -105,6 +105,17 @@ pub fn refresh_session() {
 #[inline]
 pub fn session_turn_count() -> Option<usize> {
   SESSION.read().value().map(|session| session.turn_count())
+}
+
+/// Fetch the service metadata (`GET /meta` — the default system prompt
+/// and its version) and publish it to the META query. Fire-and-forget,
+/// best-effort: a failure keeps any previous value (stale) and the Home
+/// update check simply waits for the next fetch.
+pub fn refresh_meta() {
+  spawn(async move {
+    let res = api::client().meta().await;
+    META.write().publish(res.map_err(|err| err.to_string()));
+  });
 }
 
 // ── Turn navigation ──────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use novelcraft_engine::config::ModelPurpose;
 
+use crate::api;
 use crate::comps::{Button, BtnVariant, ModelFields, ModelGroup, Screen};
 use crate::engine;
 use crate::state::{Query, CONFIG};
@@ -35,6 +36,17 @@ pub fn Onboarding() -> Element {
     config.onboarded = true;
 
     spawn(async move {
+      // The server's default system prompt supersedes the compiled-in one
+      // — fetched best-effort: an offline install keeps the static
+      // default with no seen version, and Home's update check adopts the
+      // server prompt on the first successful fetch.
+      match api::client().meta().await {
+        Ok(meta) => {
+          config.system_prompt = meta.default_system_prompt.trim().to_string();
+          config.seen_system_prompt_version = Some(meta.default_system_prompt_version);
+        }
+        Err(err) => warn!("Failed to fetch the default system prompt: {err}"),
+      }
       // Republishing the config flips `onboarded` in the App gate, which
       // mounts the router — onboarding exits itself on success.
       if let Err(err) = engine::save_config(config).await {

@@ -128,14 +128,15 @@ The last `2 × summary_threshold` turns of the conversation (default threshold 5
     { "id": "profile-uuid", "name": "Kira", "fields": { "Class": "Rogue" }, "created_at": "...", "updated_at": "..." }
   ],
   "active_profile": "profile-uuid-or-null",
-  "onboarded": true
+  "onboarded": true,
+  "seen_system_prompt_version": 3
 }
 ```
 
 - `models` is an `ExhaustiveMap<ModelPurpose, ModelConfig>` — **all three keys are required**; a missing `summarizer` key makes the whole file fail to deserialize (existing users migrate manually). `ModelConfig` is **internally tagged** (`#[serde(tag = "type")]`, raw variant names): `{"type": "Login", "model"}` — hosted inference through the NovelCraft API, whose host & credentials are assembled per request by the GUI's `ModelProvider` impl (engine-side it resolves to the default host without credentials) — or `{"type": "OpenAiCompatible", "base_url", "api_key", "model"}` — a user endpoint whose (possibly empty) `api_key` is its bearer
 - `summary_threshold` is `#[serde(default)]` (`DEFAULT_SUMMARY_THRESHOLD` = 50), `context_length` defaults to 8192 (`DEFAULT_CONTEXT_LENGTH`), `version` defaults to `1`, and `profiles`/`active_profile` default to empty — configs predating those fields still deserialize
 - **Migration** — `NovelCraftConfig::load_json` runs a version-gated migration on the raw file first (`migrate` → `migrate_step`): v0 configs (no `version` field) get their legacy kiruklaw model entries (`{"type": "open_ai", ...}`) rewritten into internally-tagged `{"type": "OpenAiCompatible", ...}` — or seeded with `Models::default()` when `models` is absent — and the `version` field is written; future versions are rejected outright. Configs already at the current version pass through untouched
-- `onboarded` is a **GUI-owned** flag (`GuiConfig`, `#[serde(flatten)]`-ed around the engine config) the engine config knows nothing about; it defaults to `true` when absent (config files predating onboarding never see the first-boot flow). The GUI writes the flag through `GuiConfig::save`
+- `onboarded` and `seen_system_prompt_version` are **GUI-owned** fields (`GuiConfig`, `#[serde(flatten)]`-ed around the engine config) the engine config knows nothing about; `onboarded` defaults to `true` when absent (config files predating onboarding never see the first-boot flow) and `seen_system_prompt_version` (the last seen `GET /meta` prompt version, driving Home's update notice) defaults to `null` until the first successful fetch. The GUI writes both through `GuiConfig::save`
 - Profiles live **inside** config.json — there is no separate profiles store
 
 ---

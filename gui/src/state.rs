@@ -157,6 +157,9 @@ pub static SESSIONS: GlobalSignal<Query<Vec<SessionV2>>> = GlobalSignal::new(|| 
 /// decrypted locally (see [`crate::sync`]) — plus when the snapshot was
 /// fetched.
 pub static SAVES: GlobalSignal<Query<crate::sync::CloudSaves>> = GlobalSignal::new(|| Query::Empty);
+/// Service-wide metadata from the social API (`GET /meta`): today the
+/// default system prompt and its version, driving the Home update check.
+pub static META: GlobalSignal<Query<crate::api::MetaResponse>> = GlobalSignal::new(|| Query::Empty);
 pub static CONTEXT_USAGE: GlobalSignal<Query<ContextUsage>> = GlobalSignal::new(|| Query::Empty);
 pub static SESSION: GlobalSignal<Query<SessionV2>> = GlobalSignal::new(|| Query::Empty);
 /// View position within the gameplay screen: `-1` is the premise page
