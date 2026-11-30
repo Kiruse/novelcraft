@@ -147,8 +147,11 @@ impl AgentToolset<GameStateView> for StoryModule {
 
   /// Append event bullets to the current chapter's notes. Note down
   /// important events as they happen, one bullet point per event, each line
-  /// starting with "- ". DO NOT repeat existing chapter notes.
+  /// starting with "- ". DO NOT repeat existing chapter notes. DO NOT go into
+  /// much detail; these notes are intended for a rough overview of events.
   /// @notes The event bullets to record.
+  /// @deprecated due to recurrent issues with agents' usage.
+  #[tool(hidden)]
   async fn note_events(&self, ctx: GameStateView, notes: String) -> Result<String, anyhow::Error> {
     let new_list = BulletList::parse(&notes)?;
 
@@ -161,6 +164,28 @@ impl AgentToolset<GameStateView> for StoryModule {
 
     ctx.set(&Keypath::Chapters.into_keypath(), &chapters).await?;
     Ok("Chapter notes updated.".to_string())
+  }
+
+  /// Fully rewrite the event record of the current chapter: the provided
+  /// bullets REPLACE all previously recorded events of this chapter —
+  /// nothing is merged or kept. Provide the COMPLETE record of the
+  /// chapter's events so far, as a concise markdown bullet list: one
+  /// bullet point per event, each line starting with "- ". Do not go into
+  /// much detail; keep each bullet a rough overview of one event. Use this
+  /// only when the existing record needs correcting; never use it to
+  /// re-record unchanged events.
+  /// @notes The complete, new event bullets for the current chapter.
+  async fn replace_events(&self, ctx: GameStateView, notes: String) -> Result<String, anyhow::Error> {
+    let new_list = BulletList::parse(&notes)?;
+
+    let mut chapters = Self::read_chapters(&ctx).await?;
+    let Some(last) = chapters.last_mut() else {
+      unreachable!("read_chapters always yields an active chapter")
+    };
+    last.notes = new_list.to_string();
+
+    ctx.set(&Keypath::Chapters.into_keypath(), &chapters).await?;
+    Ok("Chapter notes replaced.".to_string())
   }
 }
 
@@ -313,6 +338,46 @@ mod tests {
     // Nothing was persisted — not even a bootstrapped chapter.
     let story = StoryModule::read(&state).await.unwrap();
     assert!(story.chapters.is_empty());
+  }
+
+  #[tokio::test]
+  async fn replace_events_replaces_wholesale() {
+    let state = state();
+    let module = StoryModule::default();
+    let view = state.view(StoryModule::ID.to_string());
+
+    module.note_events(view.clone(), "- a traveler arrives\n- meets the merchant".to_string()).await.unwrap();
+    // The provided list fully replaces the chapter's notes.
+    module.replace_events(view.clone(), "- the merchant turns out to be a spy".to_string()).await.unwrap();
+
+    let story = StoryModule::read(&state).await.unwrap();
+    assert_eq!(story.chapters[0].notes, "- the merchant turns out to be a spy\n");
+
+    // An empty record is valid: it clears the chapter's notes.
+    module.replace_events(view, String::new()).await.unwrap();
+    let story = StoryModule::read(&state).await.unwrap();
+    assert_eq!(story.chapters[0].notes, "");
+  }
+
+  #[tokio::test]
+  async fn replace_events_only_touches_active_chapter() {
+    let state = state();
+    let module = StoryModule::default();
+
+    module.note_events(state.view(StoryModule::ID.to_string()), "- met a merchant".to_string()).await.unwrap();
+    module.begin_chapter(state.view(StoryModule::ID.to_string()), "The City".to_string()).await.unwrap();
+    module.replace_events(state.view(StoryModule::ID.to_string()), "- city events".to_string()).await.unwrap();
+
+    let story = StoryModule::read(&state).await.unwrap();
+    assert_eq!(story.chapters[0].notes, "- met a merchant\n");
+    assert_eq!(story.chapters[1].notes, "- city events\n");
+  }
+
+  #[tokio::test]
+  async fn replace_events_rejects_non_bullets() {
+    let state = state();
+    let module = StoryModule::default();
+    assert!(module.replace_events(state.view(StoryModule::ID.to_string()), "plain prose".to_string()).await.is_err());
   }
 
   #[tokio::test]
