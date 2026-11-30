@@ -1,7 +1,10 @@
 use dioxus::prelude::*;
 
 use crate::auth::AUTH;
-use crate::comps::{Button, BtnVariant, Field, Loading, Markdown, Screen, SELECT_CLASS};
+use crate::comps::{
+  Button, BtnVariant, CollapsibleSection, Field, Loading, Markdown, Screen, SELECT_CLASS,
+  INPUT_CLASS,
+};
 use crate::engine;
 use crate::screens::{Route, go_back};
 use crate::state::{SAVES, SESSIONS};
@@ -24,12 +27,14 @@ pub fn StoryOverview(id: String) -> Element {
     .map(|sessions| sessions.iter().find(|session| session.id == id).cloned());
 
   let mut confirm_delete = use_signal(|| false);
+  // Premise & creative-direction editing mode (the editor mounts while set).
+  let mut editing = use_signal(|| false);
   let title_for_dialog = session
     .as_ref()
     .and_then(|session| session.as_ref())
     .map(|session| session.title.trim().to_string())
     .filter(|title| !title.is_empty());
-  let resolved = session.as_ref().is_some_and(|session| session.is_some());
+  let is_resolved = session.as_ref().is_some_and(|session| session.is_some());
   let play_id = id.clone();
   let cloud_synced = SAVES
     .read()
@@ -42,29 +47,65 @@ pub fn StoryOverview(id: String) -> Element {
       { match session {
           None => rsx! { Loading { text: "Loading ..." } },
           Some(None) => rsx! { div { class: "text-nc-dangerfg", "Story not found — it may not have been saved." } },
-          Some(Some(session)) =>
+          Some(Some(session)) => {
+            let save_id = id.clone();
             rsx! {
               div { class: "flex flex-col gap-1 w-full",
                 div { class: "text-2xl", { session.title.clone() } }
-                Markdown { text: session.exposition.clone() }
+                if *editing.read() {
+                  StoryMetaEditor {
+                    exposition: session.exposition.clone(),
+                    creative_direction: session.creative_direction.clone(),
+                    on_save: move |(exposition, direction): (String, String)| {
+                      let session_id = save_id.clone();
+                      spawn(async move {
+                        if engine::set_story_meta_async(session_id, exposition, direction).await.is_ok() {
+                          editing.set(false);
+                        }
+                      });
+                    },
+                    on_cancel: move |_| editing.set(false),
+                  }
+                } else {
+                  Markdown { text: session.exposition.clone() }
+                }
+                { (!*editing.read()).then(|| rsx! {
+                    CollapsibleSection { title: "Advanced", default_open: false,
+                      { if session.creative_direction.trim().is_empty() {
+                          rsx! { div { class: "text-sm text-nc-label", "None." } }
+                        } else {
+                          rsx! { div { class: "whitespace-pre-wrap text-sm", { session.creative_direction.clone() } } }
+                        } }
+                    }
+                }) }
               }
-            },
+            }
+          }
       } }
-      div { class: "flex flex-row gap-2 w-full",
-        Button {
-          label: "Play",
-          variant: BtnVariant::Primary,
-          on_click: move |_| {
-            nav.push(Route::StoryGameplay { id: play_id.clone() });
-          },
-        }
-        Button {
-          label: "Delete",
-          variant: BtnVariant::DangerSecondary,
-          on_click: move |_| confirm_delete.set(true),
-        }
-      }
-      { resolved.then(|| rsx! { SyncSection { id: id.clone() } }) }
+      { (!*editing.read()).then(|| rsx! {
+          div { class: "flex flex-row gap-2 w-full",
+            Button {
+              label: "Play",
+              variant: BtnVariant::Primary,
+              on_click: move |_| {
+                nav.push(Route::StoryGameplay { id: play_id.clone() });
+              },
+            }
+            { is_resolved.then(|| rsx! {
+              Button {
+                label: "Edit",
+                variant: BtnVariant::Secondary,
+                on_click: move |_| editing.set(true),
+              }
+            }) }
+            Button {
+              label: "Delete",
+              variant: BtnVariant::DangerSecondary,
+              on_click: move |_| confirm_delete.set(true),
+            }
+          }
+      }) }
+      { is_resolved.then(|| rsx! { SyncSection { id: id.clone() } }) }
 
       { confirm_delete.read().then(|| {
           let dialog_id = id.clone();
@@ -89,6 +130,62 @@ pub fn StoryOverview(id: String) -> Element {
             }
           }
       }) }
+    }
+  }
+}
+
+/// Inline editor for a story's premise & creative direction. The creative
+/// direction lives under a collapsible "Advanced" section — optional
+/// author-authored guidance, easily overlooked. Save emits the trimmed
+/// values; disabled until the premise is non-empty.
+#[derive(Props, Clone, PartialEq)]
+struct StoryMetaEditorProps {
+  exposition: String,
+  creative_direction: String,
+  on_save: EventHandler<(String, String)>,
+  on_cancel: EventHandler,
+}
+
+#[component]
+fn StoryMetaEditor(props: StoryMetaEditorProps) -> Element {
+  let mut premise = use_signal(|| props.exposition.clone());
+  let mut direction = use_signal(|| props.creative_direction.clone());
+
+  rsx! {
+    div { class: "flex flex-col gap-2 w-full",
+      Field { label: "Premise",
+        textarea {
+          class: INPUT_CLASS,
+          rows: "5",
+          autofocus: true,
+          value: "{premise}",
+          oninput: move |ev: FormEvent| premise.set(ev.value()),
+        }
+      }
+      CollapsibleSection { title: "Advanced", default_open: false,
+        Field { label: "Creative Direction",
+          hint: "Optional style & behavior guidance for the dungeon master — appended to the persona in this story's system prompt.",
+          textarea {
+            class: INPUT_CLASS,
+            rows: "4",
+            placeholder: "e.g. \"Keep the pacing brisk and always address the player in second person.\"",
+            value: "{direction}",
+            oninput: move |ev: FormEvent| direction.set(ev.value()),
+          }
+        }
+      }
+      div { class: "flex flex-row gap-2",
+        Button { label: "Cancel", variant: BtnVariant::Secondary, on_click: move |_| props.on_cancel.call(()) }
+        Button {
+          label: "Save",
+          variant: BtnVariant::Primary,
+          disabled: premise.read().trim().is_empty(),
+          on_click: move |_| props.on_save.call((
+            premise.read().trim().to_string(),
+            direction.read().trim().to_string(),
+          )),
+        }
+      }
     }
   }
 }

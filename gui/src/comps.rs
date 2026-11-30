@@ -203,6 +203,35 @@ pub fn FieldGroup(props: FieldGroupProps) -> Element {
   }
 }
 
+/// Collapsible section: a clickable heading toggling its children.
+#[derive(Props, Clone, PartialEq)]
+pub struct CollapsibleSectionProps {
+  title: String,
+  #[props(default)]
+  default_open: bool,
+  children: Element,
+}
+
+#[component]
+pub fn CollapsibleSection(props: CollapsibleSectionProps) -> Element {
+  let CollapsibleSectionProps { title, default_open, children } = props;
+  let mut open = use_signal(|| default_open);
+
+  rsx! {
+    div { class: "flex flex-col gap-1",
+      button {
+        class: "flex flex-row items-center gap-1 w-full text-sm text-nc-label text-left cursor-pointer hover:opacity-80",
+        onclick: move |_| open.toggle(),
+        span { class: "w-3 flex-none", { if *open.read() { "\u{25be}" } else { "\u{25b8}" } } }
+        span { { title } }
+      }
+      { open.read().then(move || rsx! {
+          div { class: "flex flex-col gap-2 pl-4", { children } }
+      }) }
+    }
+  }
+}
+
 /// Credential source of a model — the two [`ModelConfig`] variants:
 /// requests flow through the NovelCraft hosted API authenticated with the
 /// signed-in account, or to a user-configured OpenAI-compatible endpoint.

@@ -5,8 +5,8 @@ use novelcraft_engine::game::profile::ProfileV1;
 use novelcraft_engine::game::turns::TurnV2;
 
 use crate::comps::{
-  Button, BtnVariant, Field, Loading, Markdown, NavBack, QuillsBox, UserAvatar, UserBox,
-  INPUT_CLASS,
+  Button, BtnVariant, CollapsibleSection, Field, Loading, Markdown, NavBack, QuillsBox,
+  UserAvatar, UserBox, INPUT_CLASS,
 };
 use crate::engine;
 use crate::modules::{module_context, EditingLeaf, StatePath};
@@ -251,7 +251,7 @@ pub fn StoryGameplay(id: String) -> Element {
 
       { status_row_ui() }
 
-      div { class: "w-full flex flex-row items-end gap-2 p-4",
+      div { class: "w-full flex flex-row items-center gap-2 p-4",
         { avatar_ui(popover_open, editing_profile) }
         div { class: "flex-1 min-w-0",
           textarea {
@@ -269,14 +269,22 @@ pub fn StoryGameplay(id: String) -> Element {
           }
         }
         button {
-          class: if can_send {
-            "flex-none px-4 py-2 rounded-sm cursor-pointer bg-nc-text text-nc-bg hover:bg-nc-text/85"
-          } else {
-            "flex-none px-4 py-2 rounded-sm bg-nc-text/10 text-nc-text/90"
-          },
+          class: "flex-none w-11 h-11 flex items-center justify-center \
+            cursor-pointer text-nc-text disabled:opacity-40 disabled:cursor-default",
           disabled: !can_send,
+          title: "Send",
           onclick: move |_| submit(),
-          "Send"
+          svg {
+            class: "w-5 h-5",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "m22 2-7 20-4-9-9-4Z" }
+            path { d: "M22 2 11 13" }
+          }
         }
       }
 
@@ -696,35 +704,6 @@ fn session_module_ids() -> Vec<String> {
     .unwrap_or_default();
   ids.sort();
   ids
-}
-
-/// Collapsible sidebar section: a clickable heading toggling its children.
-#[derive(Props, Clone, PartialEq)]
-struct CollapsibleSectionProps {
-  title: String,
-  #[props(default)]
-  default_open: bool,
-  children: Element,
-}
-
-#[component]
-fn CollapsibleSection(props: CollapsibleSectionProps) -> Element {
-  let CollapsibleSectionProps { title, default_open, children } = props;
-  let mut open = use_signal(|| default_open);
-
-  rsx! {
-    div { class: "flex flex-col gap-1",
-      button {
-        class: "flex flex-row items-center gap-1 w-full text-sm text-nc-label text-left cursor-pointer hover:opacity-80",
-        onclick: move |_| open.toggle(),
-        span { class: "w-3 flex-none", { if *open.read() { "\u{25be}" } else { "\u{25b8}" } } }
-        span { { title } }
-      }
-      { open.read().then(move || rsx! {
-          div { class: "flex flex-col gap-2 pl-4", { children } }
-      }) }
-    }
-  }
 }
 
 /// The centered caret button toggling text-selection mode (shown on every

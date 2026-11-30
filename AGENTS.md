@@ -71,7 +71,7 @@ novelcraft/
 │       ├── events.rs           # Shared account-event stream (GET /events) — supervisor task + QUILLS signal (live balance)
 │       ├── state.rs            # Global reactive state — Query<T> (Empty/Error/Stale/Recent), GlobalSignals (CONFIG, PROFILES, SESSIONS, SESSION, TURN/TURN_INDEX, STREAM)
 │       ├── toast.rs            # Toast notifications (global signal + fixed overlay component)
-│       ├── comps.rs            # Shared components (Screen, Button, Chip, Field, FieldGroup, ModelFields/ModelGroup, Loading, Markdown, SettingsGear, NavBack, QuillsBox, UserBox)
+│       ├── comps.rs            # Shared components (Screen, Button, Chip, Field, FieldGroup, CollapsibleSection, ModelFields/ModelGroup, Loading, Markdown, SettingsGear, NavBack, QuillsBox, UserBox)
 │       ├── markdown.rs         # Markdown-like parser for streamed agent output (subset, unit tested)
 │       ├── modules.rs          # ModuleContext trait — per-module sidebar rendering & state edits (default tree editor + memory impl)
 │       ├── titlebar.rs         # Window chrome — custom title bar (drag/minimize/maximize/close) + resize handles
@@ -84,7 +84,7 @@ novelcraft/
 │           ├── login.rs        # Login / account creation (mode toggle; optional username → random adjective.animal.NNN fallback)
 │           ├── settings.rs     # Engine config editor (models, system prompt, summary threshold)
 │           ├── create_story.rs # New vignette + inspiration browser (debounced tag-filtered fetches)
-│           ├── story_overview.rs # Session detail + Play/Delete (with confirm dialog) buttons
+│           ├── story_overview.rs # Session detail + Play/Delete (with confirm dialog) buttons, editable premise & creative direction (Advanced section)
 │           └── story_gameplay.rs # Game view — turns, streaming, chat bar, memory sidebar, profile popover, swipe
 └── docs/                       # Comprehensive documentation
     ├── gui-architecture.md     # Dioxus GUI components, screens, styling conventions
@@ -115,7 +115,7 @@ novelcraft/
 | GUI Auth | `gui/src/auth.rs` | Social-API session management — `AUTH` global signal, boot-time `restore`, `login`/`register`/`logout`, random username generator |
 | GUI State | `gui/src/state.rs` | `Query<T>` (Empty/Error/Stale/Recent) + `GlobalSignal`s (`CONFIG`, `PROFILES`, `SESSIONS`, `SESSION`, `TURN`/`TURN_INDEX`, `STREAM`), `Profiles`, `StreamState` |
 | GUI Screens | `gui/src/screens/` | `Route` enum (Dioxus Router) + `go_back()` (`mod.rs`) + one component module per screen (`home.rs`, `onboarding.rs`, `login.rs`, `settings.rs`, `create_story.rs`, `story_overview.rs`, `story_gameplay.rs`); onboarding is NOT a route — `App` renders it instead of the router while `config.onboarded` is false |
-| GUI Components | `gui/src/comps.rs` | Shared rsx components (`Screen`, `Button`, `Chip`, `Field`, `FieldGroup`, `ModelFields` + `ModelGroup` model config editor, `Loading`, `SettingsGear`, `NavBack`, `UserBox`), `INPUT_CLASS` |
+| GUI Components | `gui/src/comps.rs` | Shared rsx components (`Screen`, `Button`, `Chip`, `Field`, `FieldGroup`, `CollapsibleSection`, `ModelFields` + `ModelGroup` model config editor, `Loading`, `SettingsGear`, `NavBack`, `UserBox`), `INPUT_CLASS` |
 | GUI Toasts | `gui/src/toast.rs` | `Toast`/`ToastVariant`, `push_toast`/`dismiss_toast`, `Toasts` overlay |
 | GUI Styling | `gui/input.css` + `gui/assets/tailwind.css` | Tailwind v4: `@theme` design tokens (`nc-*` colors) → compiled stylesheet (build artifact; `just css` / `just dev`) |
 | GUI Text Input | (none — WebView native) | Native `<input>`/`<textarea>`; the platform WebView provides IME, selection & clipboard handling |
@@ -284,6 +284,7 @@ session.save().await?;
 | `reset_history` | — | `Result<()>` | Drop the entire retained history, restoring the gamestate to the session snapshot (fresh start of the story) |
 | `regenerate` | `Sender<AgentMessageChunk>` | `Result<()>` | Regenerate the last response: fork from the second-to-last turn (drop the entire history for the very first turn) and re-run the same user prompt |
 | `set_last_prompt` | `content` | `Result<()>` | Overwrite the user prompt of the last retained turn (GUI inline editing, saved on blur) |
+| `set_story_meta` | `id, exposition, creative_direction` | `Result<()>` | Overwrite a story's premise & creative direction by session ID and persist — the active session in place, others via a metadata load/save roundtrip |
 | `turn` | `index` | `Option<TurnV2>` | Get a retained turn by window-relative index |
 | `turn_count` | — | `Option<usize>` | Retained turn count of the active session |
 | `story_state` | — | `Result<StoryState>` | Read the long-term story state (summary, chapters) |
@@ -302,6 +303,7 @@ session.save().await?;
 | `push_turn` | `turn` | `Result<()>` | Append a turn (bumps `total_turns`) and save |
 | `update_turn` | `cb: FnOnce(TurnV2) -> Result<TurnV2>` | `Result<()>` | Transform the last turn and save |
 | `replace_turn` / `pop_turn` | `turn` / — | `Result<()>` / `Result<Option<TurnV2>>` | Swap / drop the last turn |
+| `set_story_meta` | `exposition, creative_direction` | — | Overwrite the story's premise & creative direction, bumping `updated_at` (not persisted by itself) |
 | `fork` | `turn_index, profiles` | `Result<()>` | Truncate to `turn_index + 1` (retained window only), rebuild gamestate, save |
 | `reset_turns` | `profiles` | `Result<()>` | Drop all retained turns and restore the gamestate to the snapshot (used when regenerating the very first turn) |
 | `should_compress` | `threshold` | `bool` | Retained history exceeds `2 × threshold` |

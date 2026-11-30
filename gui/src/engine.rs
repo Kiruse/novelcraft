@@ -389,6 +389,31 @@ pub async fn set_last_prompt_async(content: String) {
   }
 }
 
+/// Persist edits to a story's premise & creative direction. Refreshes the
+/// sessions (and, for the engine's active session, the session) queries and
+/// auto-pushes the story's cloud sync; toasts on failure.
+pub async fn set_story_meta_async(
+  id: String,
+  exposition: String,
+  creative_direction: String,
+) -> Result<(), EngineError> {
+  let res = engine()
+    .lock()
+    .await
+    .set_story_meta(&id, exposition, creative_direction)
+    .await;
+  if let Err(ref err) = res {
+    error!("Failed to save story meta: {err}");
+    push_toast(Toast::error("Failed to save story details"));
+  }
+  if res.is_ok() {
+    refresh_sessions();
+    refresh_session_async().await;
+    push_story_if_synced(id);
+  }
+  res
+}
+
 /// Regenerate the last turn's agent response: the engine forks back past
 /// it (or drops the entire history for the very first turn) and re-runs
 /// the same user prompt, streaming into the global stream state just like

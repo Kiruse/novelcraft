@@ -96,6 +96,15 @@ impl SessionV2 {
     self.gamestate.set_profile(profile);
   }
 
+  /// Overwrite the story premise & creative direction. Bumps `updated_at` —
+  /// persisted content changed, and the sync's last-write-wins comparisons
+  /// key on this timestamp. Not persisted by itself.
+  pub fn set_story_meta(&mut self, exposition: String, creative_direction: String) {
+    self.exposition = exposition;
+    self.creative_direction = creative_direction;
+    self.updated_at = Utc::now();
+  }
+
   #[inline(always)]
   pub fn root() -> Result<PathBuf, EngineError> {
     crate::paths::sessions_dir()

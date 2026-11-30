@@ -423,6 +423,25 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     }).await
   }
 
+  /// Overwrite the story premise & creative direction of the session with
+  /// the given ID and persist. The engine's active session (when it is the
+  /// one) is mutated in place, keeping its gamestate & history; any other
+  /// session is loaded metadata-only, patched and written back.
+  pub async fn set_story_meta(
+    &mut self,
+    id: &str,
+    exposition: String,
+    creative_direction: String,
+  ) -> Result<(), EngineError> {
+    if let Some(session) = self.session.as_mut().filter(|session| session.id == id) {
+      session.set_story_meta(exposition, creative_direction);
+      return session.save().await;
+    }
+    let mut session = SessionV2::load_metadata(id).await?;
+    session.set_story_meta(exposition, creative_direction);
+    session.save().await
+  }
+
   /// Regenerate the active session's last agent response: fork from the
   /// second-to-last turn (dropping the entire history when regenerating the
   /// very first turn) and re-run the DM agent loop on the same user prompt.
