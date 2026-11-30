@@ -13,13 +13,10 @@ use crate::sync::CloudSaves;
 pub fn Home() -> Element {
   use_hook(engine::refresh_sessions);
 
-  // Fetch the cloud saves on entry whenever Home Screen is entered
+  // Fetch the cloud saves on every Home entry & whenever auth session changes.
   use_effect(move || {
-    let signed_in = AUTH.read().user.is_some();
-    let saves = SAVES.read();
-    if signed_in && saves.value().is_none() && saves.error().is_none() {
-      engine::refresh_saves();
-    }
+    let _ = AUTH.read();
+    engine::refresh_saves();
   });
 
   let sessions_q = SESSIONS.read().clone();

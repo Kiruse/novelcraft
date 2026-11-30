@@ -1,5 +1,6 @@
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use dioxus::prelude::*;
 use log::{error, warn};
@@ -22,6 +23,14 @@ static ENGINE: OnceLock<Arc<Mutex<NovelCraftEngine<GuiConfig>>>> = OnceLock::new
 static SESSIONS_GEN: AtomicUsize = AtomicUsize::new(0);
 static TURN_GEN: AtomicUsize = AtomicUsize::new(0);
 static SAVES_GEN: AtomicUsize = AtomicUsize::new(0);
+/// Serializes cloud pushes: each push re-reads the session from disk after
+/// acquiring the lock, so with overlapping completions the last-acquired
+/// push always carries the newest local state.
+static PUSH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Stories whose latest auto-push failed — the error toast shows once per
+/// story until a later push succeeds (no toast spam while offline).
+static PUSH_FAILURES: LazyLock<std::sync::Mutex<HashSet<String>>> =
+  LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
 
 /// Construct the process-wide engine. Must be called exactly once, before
 /// any engine operation (done by the `App` boot gate).
@@ -345,6 +354,9 @@ pub async fn edit_module_state_async(
     error!("Failed to save module state: {err}");
     push_toast(Toast::error("Failed to save module changes"));
   }
+  if res.is_ok() {
+    push_active_if_synced();
+  }
   res
 }
 
@@ -360,6 +372,7 @@ pub async fn set_last_prompt_async(content: String) {
   let res = engine().lock().await.set_last_prompt(content).await;
   match res {
     Ok(()) => {
+      push_active_if_synced();
       refresh_session_async().await;
       // Read the index into a local first — the read guard must be dropped
       // before load_turn writes the global signal again. Prompt editing
@@ -418,9 +431,12 @@ pub fn regenerate() {
     .await;
 
     *STREAM.write() = None;
-    if let Err(err) = res {
-      error!("Regenerate failed: {err}");
-      push_toast(Toast::error(format!("Regenerate failed: {err}")));
+    match res {
+      Ok(()) => push_active_if_synced(),
+      Err(err) => {
+        error!("Regenerate failed: {err}");
+        push_toast(Toast::error(format!("Regenerate failed: {err}")));
+      }
     }
 
     refresh_session_async().await;
@@ -473,9 +489,12 @@ pub fn prompt(content: String, from_turn: Option<usize>) {
       .await;
 
       *STREAM.write() = None;
-      if let Err(err) = res {
-        error!("Prompt failed: {err}");
-        push_toast(Toast::error(format!("Prompt failed: {err}")));
+      match res {
+        Ok(()) => push_active_if_synced(),
+        Err(err) => {
+          error!("Prompt failed: {err}");
+          push_toast(Toast::error(format!("Prompt failed: {err}")));
+        }
       }
 
       refresh_session_async().await;
@@ -515,9 +534,12 @@ pub fn start_over(content: String) {
     .await;
 
     *STREAM.write() = None;
-    if let Err(err) = res {
-      error!("Start over failed: {err}");
-      push_toast(Toast::error(format!("Failed to restart the story: {err}")));
+    match res {
+      Ok(()) => push_active_if_synced(),
+      Err(err) => {
+        error!("Start over failed: {err}");
+        push_toast(Toast::error(format!("Failed to restart the story: {err}")));
+      }
     }
 
     refresh_session_async().await;
@@ -530,40 +552,63 @@ pub fn start_over(content: String) {
 /// Fetch the account's cloud saves (slot → story metadata, decrypted
 /// locally) and auto-sync: stories absent on this device — or whose cloud
 /// copy is younger than the local one — are materialized, and the sessions
-/// query is refreshed so they show up on Home. The engine's active session
-/// is never auto-overridden (its state is locally authoritative; the cloud
-/// icon pulls it explicitly). No-op while signed out; only the newest
-/// invocation publishes its result.
+/// query is refreshed so they show up on Home. While a generation streams,
+/// the engine owns the active session's local state, so its cloud copy is
+/// skipped; once idle, it is pulled like any other story's (last-write-wins
+/// decides) and the in-memory session reloads from the restored file.
+/// No-op while signed out; only the newest invocation publishes its result.
 pub fn refresh_saves() {
   if AUTH.read().user.is_none() {
     *SAVES.write() = Query::Empty;
     return;
   }
   let round = SAVES_GEN.fetch_add(1, Ordering::Relaxed) + 1;
-  let active = SESSION.read().value().map(|session| session.id.clone());
+  let active = STREAM.read().as_ref()
+    .and_then(|_| SESSION.read().value().map(|session| session.id.clone()));
   spawn(async move {
     let res = sync::fetch_cloud_saves(active).await;
     if SAVES_GEN.load(Ordering::Relaxed) != round {
       return;
     }
-    if res.as_ref().ok().is_some_and(|saves| !saves.pulled.is_empty()) {
+    if let Ok(saves) = &res
+      && !saves.pulled.is_empty()
+    {
       refresh_sessions();
+      reload_pulled_active_session(&saves.pulled).await;
     }
     SAVES.write().publish(res.map_err(|err| err.to_string()));
   });
+}
+
+/// If the fetch pulled the engine's active session's cloud copy, the
+/// in-memory session is stale — reload it from disk so memory matches the
+/// restored file. Skipped while a generation streams: the engine owns the
+/// state then, and its next save re-wins the last-write-wins comparison.
+async fn reload_pulled_active_session(pulled: &[String]) {
+  if STREAM.read().is_some() {
+    return;
+  }
+  let Some(id) = engine()
+    .lock()
+    .await
+    .session()
+    .ok()
+    .map(|session| session.id.clone())
+  else {
+    return;
+  };
+  if pulled.contains(&id) {
+    play_session(id).await;
+  }
 }
 
 /// Encrypt the story `id` and write it into `slot`. If the story was
 /// previously synced to a different slot, that slot is freed (move
 /// semantics). Toasts on the outcome; refreshes the saves query.
 pub async fn upload_save(id: String, slot: u8) {
-  let engine = engine();
   let res: Result<Vec<u8>, GuiError> = async {
     let key = sync::current_key()?;
-    let session = {
-      let eng = engine.lock().await;
-      SessionV2::load(id.clone(), &eng.get_base_config().profiles).await?
-    };
+    let session = SessionV2::load_metadata(&id).await?;
     sync::encrypt_session(&session, &key)
   }
   .await;
@@ -617,6 +662,59 @@ pub async fn unsync_story(id: String) {
   }
 }
 
+/// Fire-and-forget auto-push of the story `id` to its assigned cloud sync
+/// slot, if any. Called after local mutations of a synced story (completed
+/// turns, sidebar & prompt edits): the session is re-read from disk at push
+/// time, so the upload always carries the newest local state — which, with
+/// `updated_at` bumped by the mutation, is always the youngest copy under
+/// the one-active-device assumption. Silent on success; failures are logged
+/// always and toasted once per story until a later push succeeds. No-op
+/// when the saves list hasn't resolved yet or the story has no slot.
+pub fn push_story_if_synced(id: String) {
+  let Some(slot) = SAVES.read().value().and_then(|saves| saves.slot_of(&id)) else { return };
+  spawn(async move {
+    // Serialize pushes: overlapping completions must not write the slot
+    // out of order — each push reads the session after acquiring the lock.
+    let _guard = PUSH_LOCK.lock().await;
+    let res: Result<(), GuiError> = async {
+      let key = sync::current_key()?;
+      let session = SessionV2::load_metadata(&id).await?;
+      let blob = sync::encrypt_session(&session, &key)?;
+      api::client().write_save(slot, blob).await?;
+      Ok(())
+    }
+    .await;
+
+    match res {
+      Ok(()) => {
+        PUSH_FAILURES.lock().unwrap().remove(&id);
+      }
+      Err(err) => {
+        error!("Failed to auto-push the story {id} to slot {slot}: {err}");
+        if PUSH_FAILURES.lock().unwrap().insert(id) {
+          push_toast(Toast::error(format!("Cloud sync failed: {err}")));
+        }
+      }
+    }
+  });
+}
+
+/// Auto-push the engine's active session after a successful local mutation
+/// (turn completion or edit). Fire-and-forget.
+fn push_active_if_synced() {
+  spawn(async move {
+    let id = engine()
+      .lock()
+      .await
+      .session()
+      .ok()
+      .map(|session| session.id.clone());
+    if let Some(id) = id {
+      push_story_if_synced(id);
+    }
+  });
+}
+
 /// Pull the cloud copy of the story `id` over the local one. The local
 /// copy is overridden only when the cloud version is younger; a missing
 /// local copy is always restored. Refreshes the sessions & saves queries
@@ -638,11 +736,13 @@ pub async fn restore_save(id: String) {
 
   match res {
     Ok(cloud) => {
-      let local_newer = SESSIONS
-        .read()
-        .value()
-        .and_then(|sessions| sessions.iter().find(|session| session.id == id))
-        .is_some_and(|local| local.updated_at >= cloud.updated_at);
+      // Compare against the story's file on disk — the sessions query may
+      // lag behind actual local progress (it is not refreshed after turns).
+      let local_newer = match SessionV2::load_metadata(&id).await {
+        Ok(local) => local.updated_at >= cloud.updated_at,
+        // An unreadable local file is exactly what the restore self-heals.
+        Err(_) => false,
+      };
       if local_newer {
         push_toast(Toast::info("The cloud copy is not newer than the local story"));
         return;

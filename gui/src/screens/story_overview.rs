@@ -104,6 +104,22 @@ fn SyncSection(id: String) -> Element {
   // The slot the cloud currently keeps this story in — `None` when it is
   // not synced (or the saves list hasn't resolved yet).
   let current: Option<u8> = saves_q.value().and_then(|saves| saves.slot_of(&id));
+  // The cloud copy's modification time — `None` when the story is not
+  // synced or its blob could not be decrypted.
+  let cloud_updated = saves_q.value().and_then(|saves| {
+    saves
+      .slots
+      .iter()
+      .find(|slot_info| slot_info.save.as_ref().is_some_and(|save| save.session_id == id))
+      .and_then(|slot_info| slot_info.save.as_ref().map(|save| save.updated_at))
+  });
+  // The local story's modification time, from the sessions list (fresh for
+  // this visit — the overview refreshes the sessions query on mount).
+  let local_updated = SESSIONS
+    .read()
+    .value()
+    .and_then(|sessions| sessions.iter().find(|session| session.id == id))
+    .map(|session| session.updated_at);
   // The user's pending dropdown choice — `None` until touched, in which
   // case the dropdown follows `current`.
   let mut selection: Signal<Option<Option<u8>>> = use_signal(|| None);
@@ -144,6 +160,13 @@ fn SyncSection(id: String) -> Element {
     _ => None,
   };
   let delete_warning = chosen.is_none() && current.is_some();
+
+  // Re-saving the story's own slot while the cloud copy is younger than
+  // the local one would silently discard that cloud progress.
+  let cloud_newer = chosen == current
+    && cloud_updated
+      .zip(local_updated)
+      .is_some_and(|(cloud, local)| cloud > local);
 
   let save = move |_| {
     if *busy.read() {
@@ -195,6 +218,11 @@ fn SyncSection(id: String) -> Element {
       }
       { overwrite_warning.map(|warning| rsx! {
           div { class: "text-sm text-nc-dangerfg", { warning } }
+      }) }
+      { cloud_newer.then(|| rsx! {
+          div { class: "text-sm text-nc-dangerfg",
+            "Warning: The cloud copy of this story is newer than the local one. Saving will overwrite it."
+          }
       }) }
       { delete_warning.then(|| rsx! {
           div { class: "text-sm text-nc-dangerfg",

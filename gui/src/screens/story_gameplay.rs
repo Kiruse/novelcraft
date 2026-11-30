@@ -45,6 +45,9 @@ pub fn StoryGameplay(id: String) -> Element {
   // can be selected & copied.
   let select_mode = use_signal(|| false);
 
+  // Fetch the cloud saves on entry
+  use_hook(engine::refresh_saves);
+
   // Load the session into the engine, then open its last turn.
   use_hook(move || {
     let id = id.clone();

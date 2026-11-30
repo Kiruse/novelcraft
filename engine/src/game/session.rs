@@ -86,8 +86,12 @@ impl Default for SessionV2 {
 impl SessionV2 {
   pub const VERSION: u8 = 2u8;
 
+  /// Set the session's profile (and the live gamestate's copy). Bumps
+  /// `updated_at` — switching the profile changes persisted content, and
+  /// the sync's last-write-wins comparisons key on this timestamp.
   #[inline(always)]
   pub fn set_profile(&mut self, profile: Option<Arc<ProfileV1>>) {
+    self.updated_at = Utc::now();
     self.profile = profile.as_ref().map(|p| p.id.clone());
     self.gamestate.set_profile(profile);
   }
@@ -197,17 +201,23 @@ impl SessionV2 {
     self.save().await
   }
 
-  /// Update the last turn of the session.
+  /// Update the last turn of the session. Bumps `updated_at` — the turn's
+  /// content changed, and the sync's last-write-wins comparisons key on
+  /// this timestamp (sidebar edits & prompt edits go through here too).
   pub async fn update_turn(&mut self, cb: impl FnOnce(TurnV2) -> Result<TurnV2, EngineError>) -> Result<(), EngineError> {
     let Some(turn) = self.turns.pop() else {
       return Err(EngineError::state("fresh session"));
     };
-    self.turns.push(cb(turn)?);
+    let turn = cb(turn)?;
+    self.updated_at = Utc::now();
+    self.turns.push(turn);
     self.save().await
   }
 
-  /// Replace the last turn of the session with the given turn.
+  /// Replace the last turn of the session with the given turn. Bumps
+  /// `updated_at` for the same reason as [Self::update_turn].
   pub async fn replace_turn(&mut self, turn: TurnV2) -> Result<(), EngineError> {
+    self.updated_at = Utc::now();
     self.turns.pop();
     self.turns.push(turn);
     self.save().await
@@ -287,6 +297,7 @@ impl SessionV2 {
     self.turns.drain(..threshold);
     StoryModule::write_summary(&self.gamestate, summary).await?;
     self.snapshot = self.gamestate.snapshot().await;
+    self.updated_at = Utc::now();
     self.save().await?;
     Ok(true)
   }

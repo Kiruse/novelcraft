@@ -13,6 +13,7 @@
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes128Gcm, Key, KeyInit, Nonce};
 use chrono::{DateTime, Utc};
+use log::warn;
 use novelcraft_engine::game::session::SessionV2;
 use sha2::{Digest, Sha256};
 
@@ -253,10 +254,17 @@ pub async fn fetch_cloud_saves(skip_pull: Option<String>) -> Result<CloudSaves, 
 /// beats the local copy's — last-write-wins, keyed on the story's local
 /// modification time. Returns whether anything was written.
 async fn pull_if_newer(cloud: &SessionV2) -> bool {
-  match SessionV2::load_metadata(&cloud.id).await {
-    Ok(local) if cloud.updated_at > local.updated_at => cloud.save().await.is_ok(),
-    Ok(_) => false,
-    Err(_) => cloud.save().await.is_ok(),
+  let restore = match SessionV2::load_metadata(&cloud.id).await {
+    Ok(local) => cloud.updated_at > local.updated_at,
+    Err(_) => true,
+  };
+  if !restore { return false; }
+  match cloud.save().await {
+    Ok(()) => true,
+    Err(err) => {
+      warn!("Failed to persist the pulled story {}: {err}", cloud.id);
+      false
+    }
   }
 }
 
