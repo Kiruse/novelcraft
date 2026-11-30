@@ -15,7 +15,7 @@ use crate::util::json::{json, JsonValue, SerdeJsonExt};
 pub const DEFAULT_HOST: &str = "https://api.novelcraft.quest";
 pub const DEFAULT_MODEL: &str = "google/gemma-4-26b-a4b-it";
 
-pub const DEFAULT_SYSTEM_PROMPT: &str = r#"
+pub const DEFAULT_SYSTEM_PROMPT: &str = "\
 You are a Dungeon Master in a novel, modernized text adventure game session. \
 Your objective is to guide the player through the story, managing your memory \
 of events, updating the state of the player & NPCs, planning & tracking the \
@@ -31,7 +31,7 @@ NEVER perform actions for the player.
 ALWAYS keep your responses short.
 ALWAYS use tool calls to interact with the game engine's deterministic state and \
 to retrieve necessary knowledge.
-"#;
+";
 
 /// Default number of turns between memory compressions.
 pub const DEFAULT_SUMMARY_THRESHOLD: usize = 50;

@@ -1120,6 +1120,17 @@
           "model": {
             "type": "string"
           },
+          "reasoning": {
+            "description": "Unified reasoning configuration (OpenRouter-style; hosts without\n reasoning support ignore it).",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatReasoning"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "stream": {
             "type": [
               "boolean",
@@ -1133,6 +1144,16 @@
             ],
             "format": "double"
           },
+          "tools": {
+            "description": "Tool definitions the model may call — the OpenAI function-calling\n shape. Agent clients (e.g. the Dungeon Master) rely on these.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ChatTool"
+            }
+          },
           "top_p": {
             "type": [
               "number",
@@ -1144,6 +1165,27 @@
         "required": [
           "model",
           "messages"
+        ]
+      },
+      "ChatFunction": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "OpenAI restricts names to `[a-zA-Z0-9_-]`, max 64 chars; enforcement\n is upstream's job — a rejected request refunds its hold.",
+            "type": "string"
+          },
+          "parameters": {
+            "description": "The tool's JSON-schema argument definition, forwarded as-is."
+          }
+        },
+        "required": [
+          "name"
         ]
       },
       "ChatFunctionCall": {
@@ -1169,8 +1211,29 @@
           "content": {
             "type": "string"
           },
+          "reasoning": {
+            "description": "OpenRouter's unified alias of `reasoning_content`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasoning_content": {
+            "description": "Only ever present on \"assistant\" roles. Chain-of-thought text, when\n the model & host surface it (OpenAI-style field name).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "role": {
             "type": "string"
+          },
+          "tool_call_id": {
+            "description": "Only ever present on \"tool\" roles — which tool call this response\n answers. Required by OpenAI-compatible hosts to route tool results.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "tool_calls": {
             "description": "Only ever present on \"assistant\" roles. The tool calls the assistant made in this choice.",
@@ -1186,6 +1249,48 @@
         "required": [
           "role",
           "content"
+        ]
+      },
+      "ChatReasoning": {
+        "description": "OpenRouter's unified `reasoning` parameter. `max_tokens` bounds the\n generated reasoning tokens; `exclude` strips them from the response.",
+        "type": "object",
+        "properties": {
+          "effort": {
+            "description": "One of `low` | `medium` | `high`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exclude": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "max_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "ChatTool": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "description": "Only `function` is currently accepted — forwarded as-is, so an\n upstream that knows more types stays free to serve them.",
+            "type": "string"
+          },
+          "function": {
+            "$ref": "#/components/schemas/ChatFunction"
+          }
+        },
+        "required": [
+          "type",
+          "function"
         ]
       },
       "ChatToolCall": {
