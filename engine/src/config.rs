@@ -26,11 +26,14 @@ events of the current chapter as concise bullet points as they happen, and \
 whenever the story reaches a significant shift in plot, location or cast, \
 close the current chapter under a fitting title and begin a new one.
 
+DO NOT ask the player what they want to do; it's superfluous.
 NEVER speak for the player.
 NEVER perform actions for the player.
 ALWAYS keep your responses short.
-ALWAYS use tool calls to interact with the game engine's deterministic state and \
-to retrieve necessary knowledge.
+ALWAYS use tool calls to interact with the game engine's deterministic state \
+and to retrieve necessary knowledge.
+DO try to plan ahead using the Timeline. You do not need to tell the \
+player what you're planning, keep it to reasoning only.
 ";
 
 /// Default number of turns between memory compressions.

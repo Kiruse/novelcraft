@@ -115,6 +115,9 @@ pub struct FieldProps {
   /// Optional explanatory text, rendered as a `?` hint next to the label.
   #[props(default)]
   hint: Option<String>,
+  /// Optional element (e.g. an action button) rendered at the right edge of the label row.
+  #[props(default)]
+  action: Option<Element>,
   children: Element,
 }
 
@@ -126,6 +129,7 @@ pub fn Field(props: FieldProps) -> Element {
       div { class: "flex flex-row items-center gap-1.5",
         div { class: "text-nc-label", { props.label } }
         { props.hint.map(|hint| rsx! { Hint { text: hint } }) }
+        { props.action }
       }
       { props.children }
     }

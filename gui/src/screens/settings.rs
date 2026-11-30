@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use novelcraft_engine::config::ModelPurpose;
+use novelcraft_engine::config::{ModelPurpose, DEFAULT_SYSTEM_PROMPT};
 
 use crate::comps::{Button, BtnVariant, Field, ModelFields, ModelGroup, Screen, INPUT_CLASS};
 use crate::engine;
@@ -103,6 +103,13 @@ pub fn Settings() -> Element {
         }
       }
       Field { label: "System Prompt",
+        action: rsx! {
+          button {
+            class: "ml-auto px-2 py-0.5 text-sm rounded-sm border border-nc-border text-nc-text cursor-pointer hover:bg-nc-text/10 hover:border-nc-label",
+            onclick: move |_| system_prompt.set(DEFAULT_SYSTEM_PROMPT.trim().to_string()),
+            "Reset"
+          }
+        },
         textarea {
           class: INPUT_CLASS,
           rows: 4,
