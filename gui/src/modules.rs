@@ -379,17 +379,25 @@ impl ModuleContext for StoryModuleContext {
           div { class: "text-nc-label", "Chapters" }
           for (idx, chapter) in chapters.iter().enumerate() {
             {
-              let title = chapter.get("title").and_then(Value::as_str).unwrap_or_default();
+              let title = chapter.get("title").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
               let notes = chapter.get("notes").and_then(Value::as_str).unwrap_or_default();
+              let summary = chapter.get("summary").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
               rsx! {
                 Collapsible { key: "{idx}", label: format!("Chapter {}", idx + 1),
-                  { editable_leaf(
+                  { title.map(|title| editable_leaf(
                       vec!["chapters".to_string(), idx.to_string(), "title".to_string()],
                       &Value::String(title.to_string()),
                       editable,
                       editing,
                       on_commit,
-                  ) }
+                  )) }
+                  { summary.map(|summary| editable_leaf(
+                      vec!["chapters".to_string(), idx.to_string(), "summary".to_string()],
+                      &Value::String(summary.to_string()),
+                      editable,
+                      editing,
+                      on_commit,
+                  )) }
                   { editable_leaf(
                       vec!["chapters".to_string(), idx.to_string(), "notes".to_string()],
                       &Value::String(notes.to_string()),

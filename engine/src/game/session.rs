@@ -6,12 +6,13 @@ use chrono::{DateTime, Utc};
 use kiruklaw_agent_loop::{
   Conversation, ConversationMessage, OpenAiCompatible, prompt as llm_prompt,
 };
+use log::warn;
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::error::EngineError;
 use crate::game::module::GameplayModule;
-use crate::game::module::story::{StoryModule, SUMMARIZER_PERSONA};
+use crate::game::module::story::{CHAPTER_SUMMARY_PERSONA, ChapterV2, Keypath as StoryKeypath, SUMMARIZER_PERSONA, StoryModule};
 use crate::game::profile::ProfileV1;
 use crate::game::state::GameState;
 use crate::game::state::Snapshot;
@@ -85,6 +86,12 @@ impl Default for SessionV2 {
 
 impl SessionV2 {
   pub const VERSION: u8 = 2u8;
+
+  /// Maximum number of chapter summaries generated per trigger — bounds the
+  /// one-shot Summarizer calls following a single turn. A backlog of closed
+  /// chapters without summaries (e.g. sessions predating chapter summaries)
+  /// catches up over subsequent turns.
+  const MAX_CHAPTER_SUMMARIES_PER_RUN: usize = 4;
 
   /// Set the session's profile (and the live gamestate's copy). Bumps
   /// `updated_at` — switching the profile changes persisted content, and
@@ -301,7 +308,7 @@ impl SessionV2 {
 
     // Summarize BEFORE mutating anything, so a failed LLM call leaves the
     // session untouched.
-    let summary = summarize(model, &transcript).await?;
+    let summary = summarize(model, SUMMARIZER_PERSONA, &transcript).await?;
 
     self.turns.drain(..threshold);
     StoryModule::write_summary(&self.gamestate, summary).await?;
@@ -309,6 +316,94 @@ impl SessionV2 {
     self.updated_at = Utc::now();
     self.save().await?;
     Ok(true)
+  }
+
+  /// Generate summaries for closed chapters that do not have one yet, using
+  /// the Summarizer model. Called after every committed turn: the
+  /// `close_chapter_and_open_new` tool itself has no model access, so the
+  /// engine picks the closed chapters up afterwards. Each generated summary
+  /// is applied to the live gamestate and recorded as an edit on the last
+  /// retained turn — [GameState::replay] re-dispatches the close tool call
+  /// (whose state effect resets the chapter's summary) and the recorded
+  /// edit restores it right after. Failures are logged and silently retried
+  /// on a later trigger — never surfaced to the player.
+  pub(crate) async fn summarize_closed_chapters(&mut self, model: &impl OpenAiCompatible) {
+    if self.turns.is_empty() {
+      return;
+    }
+    let pending = match self.pending_chapter_summaries().await {
+      Ok(pending) => pending,
+      Err(err) => {
+        warn!("Failed to read chapters for summarization: {err}");
+        return;
+      }
+    };
+
+    let mut summaries = Vec::new();
+    for (index, chapter) in pending {
+      let input = format!(
+        "Chapter title: {}\n\nRecorded events:\n{}",
+        chapter.title, chapter.notes
+      );
+      match summarize(model, CHAPTER_SUMMARY_PERSONA, &input).await {
+        Ok(summary) if !summary.is_empty() => summaries.push((index, summary)),
+        Ok(_) => warn!("Chapter {} summary came back empty (will retry on a later turn)", index + 1),
+        Err(err) => warn!("Chapter {} summary failed (will retry on a later turn): {err}", index + 1),
+      }
+    }
+    if summaries.is_empty() {
+      return;
+    }
+
+    self.record_chapter_summaries(summaries).await;
+  }
+
+  /// Chapters that were closed (titled) but still lack a summary and carry
+  /// recorded events. The active chapter is always untitled and therefore
+  /// never pending. Bounded by [SessionV2::MAX_CHAPTER_SUMMARIES_PER_RUN].
+  async fn pending_chapter_summaries(&self) -> Result<Vec<(usize, ChapterV2)>, EngineError> {
+    let story = StoryModule::read(&self.gamestate).await?;
+    Ok(story
+      .chapters
+      .into_iter()
+      .enumerate()
+      .filter(|(_, chapter)| {
+        !chapter.title.trim().is_empty()
+          && !chapter.notes.trim().is_empty()
+          && chapter.summary.trim().is_empty()
+      })
+      .take(Self::MAX_CHAPTER_SUMMARIES_PER_RUN)
+      .collect())
+  }
+
+  /// Store the given `(chapter index, summary)` pairs in the gamestate and
+  /// record them as edits on the last retained turn so replay reproduces
+  /// them.
+  async fn record_chapter_summaries(&mut self, summaries: Vec<(usize, String)>) {
+    let view = self.gamestate.view(StoryModule::ID.to_string());
+    let mut recorded = Vec::with_capacity(summaries.len());
+    for (index, summary) in summaries {
+      let path = StoryKeypath::ChapterSummary(index).into_keypath();
+      match view.apply_edit(&path, &summary).await {
+        Ok(()) => recorded.push((index, summary)),
+        Err(err) => warn!("Failed to store chapter {} summary: {err}", index + 1),
+      }
+    }
+    if recorded.is_empty() {
+      return;
+    }
+
+    if let Err(err) = self.update_turn(|mut turn| {
+      for (index, summary) in &recorded {
+        let mut edit_path = vec![StoryModule::ID.to_string()];
+        edit_path.extend(StoryKeypath::ChapterSummary(*index).into_keypath());
+        turn.edits.retain(|(p, _)| p != &edit_path);
+        turn.edits.push((edit_path, summary.clone()));
+      }
+      Ok(turn)
+    }).await {
+      warn!("Failed to record chapter summary edits: {err}");
+    }
   }
 
   pub(crate) fn conversation(&self) -> Conversation {
@@ -360,18 +455,19 @@ fn render_transcript(f: &mut PromptFormatter, turns: &[TurnV2], prev: &str) -> P
   Ok(())
 }
 
-/// One-shot summarizer call merging a turn transcript (including the
-/// previous rolling summary) into the new rolling story summary.
-async fn summarize(
+/// One-shot summarizer call merging the given input under the given persona
+/// into a summary text.
+pub(crate) async fn summarize(
   model: &impl OpenAiCompatible,
-  transcript: &str,
+  persona: &str,
+  input: &str,
 ) -> Result<String, EngineError> {
   let (msg, _) = llm_prompt(
     model,
     &[],
     vec![
-      ConversationMessage::system(SUMMARIZER_PERSONA.to_string()).into(),
-      ConversationMessage::user(transcript.to_string()).into(),
+      ConversationMessage::system(persona.to_string()).into(),
+      ConversationMessage::user(input.to_string()).into(),
     ],
     // The summarizer is a one-shot call — no reasoning requested.
     None,
@@ -516,6 +612,112 @@ mod tests {
     assert_eq!(story.chapters.len(), 2);
     assert_eq!(story.chapters[0].title, "Exodus");
     assert!(story.chapters[1].title.is_empty());
+  }
+
+  #[tokio::test]
+  async fn pending_chapter_summaries_filters_and_caps() {
+    let session = SessionV2::default();
+
+    // Three closed chapters with recorded events (pending)...
+    for title in ["One", "Two", "Three"] {
+      story_tool(&session, "note_events", &format!(r#"{{"notes":"- event of {title}"}}"#)).await;
+      story_tool(&session, "close_chapter_and_open_new", &format!(r#"{{"title":"{title}"}}"#)).await;
+    }
+    // ...plus a closed chapter without events (nothing to summarize).
+    story_tool(&session, "close_chapter_and_open_new", r#"{"title":"Empty"}"#).await;
+
+    // The active chapter is untitled and never pending.
+    let pending = session.pending_chapter_summaries().await.unwrap();
+    assert_eq!(pending.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0, 1, 2]);
+
+    // Chapters that already carry a summary are not pending.
+    let view = session.gamestate.view("story".to_string());
+    let mut chapters = StoryModule::read(&session.gamestate).await.unwrap().chapters;
+    chapters[0].summary = "done".to_string();
+    view.set(&["chapters".to_string()], &chapters).await.unwrap();
+    let pending = session.pending_chapter_summaries().await.unwrap();
+    assert_eq!(pending.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![1, 2]);
+  }
+
+  #[tokio::test]
+  async fn pending_chapter_summaries_caps_backlog() {
+    let session = SessionV2::default();
+    let view = session.gamestate.view("story".to_string());
+    let chapters: Vec<ChapterV2> = (0..6).map(|i| ChapterV2 {
+      title: format!("C{i}"),
+      notes: "- e\n".to_string(),
+      ..Default::default()
+    }).collect();
+    view.set(&["chapters".to_string()], &chapters).await.unwrap();
+
+    let pending = session.pending_chapter_summaries().await.unwrap();
+    assert_eq!(pending.len(), SessionV2::MAX_CHAPTER_SUMMARIES_PER_RUN);
+  }
+
+  #[tokio::test]
+  async fn recorded_chapter_summaries_apply_and_persist_through_replay() {
+    let mut session = SessionV2::default();
+    // Snapshot anchors BEFORE the retained turn:
+    session.snapshot = session.gamestate.snapshot().await;
+
+    // The agent records events, then closes the chapter — the live gamestate
+    // gains the titled chapter (as the agent loop would produce it):
+    story_tool(&session, "note_events", r#"{"notes":"- met a merchant"}"#).await;
+    story_tool(&session, "close_chapter_and_open_new", r#"{"title":"The Long Road"}"#).await;
+
+    // The turn records the close tool call, as assimilation would:
+    session.turns.push(TurnV2 {
+      prompt: Some("go".to_string()),
+      responses: vec![super::super::turns::AgentResponse {
+        tool_calls: vec![kiruklaw_agent_loop::ToolCall {
+          id: "tc1".to_string(),
+          name: "story--close_chapter_and_open_new".to_string(),
+          arguments: r#"{"title":"The Long Road"}"#.to_string(),
+        }],
+        tool_responses: vec![("tc1".to_string(), "Began a new chapter.".to_string())],
+        ..Default::default()
+      }],
+      ..Default::default()
+    });
+    session.total_turns = 1;
+
+    // Engine post-turn: the chapter summary is applied to the live gamestate
+    // and recorded as an edit on the last turn.
+    session.record_chapter_summaries(vec![(0, "The party met a merchant.".to_string())]).await;
+    let story = StoryModule::read(&session.gamestate).await.unwrap();
+    assert_eq!(story.chapters[0].summary, "The party met a merchant.");
+    let turn = session.try_turn(session.turn_count() - 1).unwrap();
+    assert_eq!(
+      turn.edits,
+      vec![(
+        vec![
+          "story".to_string(),
+          "chapters".to_string(),
+          "0".to_string(),
+          "summary".to_string(),
+        ],
+        "The party met a merchant.".to_string(),
+      )]
+    );
+
+    // Rebuilding the gamestate (load / fork) replays the close — whose state
+    // effect resets the chapter's summary — and then re-applies the recorded
+    // edit, restoring it.
+    session.rebuild_gamestate(&[]).await.unwrap();
+    let story = StoryModule::read(&session.gamestate).await.unwrap();
+    assert_eq!(story.chapters.len(), 2);
+    assert_eq!(story.chapters[0].title, "The Long Road");
+    assert_eq!(story.chapters[0].summary, "The party met a merchant.");
+    assert_eq!(story.chapters[1], ChapterV2::default());
+  }
+
+  /// Dispatch a story-module tool call through the public module handler,
+  /// as the agent loop and replay would.
+  async fn story_tool(session: &SessionV2, tool: &str, args: &str) {
+    let module = session.module(&"story".to_string()).unwrap().clone();
+    let ctx = session.gamestate.view("story".to_string());
+    let response = module.handle(ctx, tool, args.to_string()).await;
+    assert!(!response.starts_with("Error:"), "tool {tool} failed: {response}");
   }
 
   #[test]

@@ -384,6 +384,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
       Ok(turn)
     }).await?;
 
+    self.summarize_chapters_if_due().await;
     self.compress_memory_if_due().await;
     Ok(())
   }
@@ -431,6 +432,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
       Ok(turn)
     }).await?;
 
+    self.summarize_chapters_if_due().await;
     self.compress_memory_if_due().await;
     Ok(())
   }
@@ -522,6 +524,15 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
       Ok(false) => {}
       Err(err) => warn!("Memory compression failed (will retry on a later turn): {err}"),
     }
+  }
+
+  /// Generate summaries for chapters closed by the last agent turn (see
+  /// [SessionV2::summarize_closed_chapters]). Failures are logged there and
+  /// retried on a later trigger — never surfaced to the player.
+  async fn summarize_chapters_if_due(&mut self) {
+    let Some(session) = self.session.as_mut() else { return };
+    let model = self.config.get_model(ModelPurpose::Summarizer);
+    session.summarize_closed_chapters(&model).await;
   }
 
   async fn refresh_module_context_cache(&mut self, modids: &[String]) -> Result<(), EngineError> {

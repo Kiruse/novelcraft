@@ -84,11 +84,6 @@ impl NpcsModule {
         f.write("Apparel: ")?;
         f.writeline(&npc.apparel)?;
       }
-
-      if !npc.notes.trim().is_empty() {
-        f.writeline("Notes:")?;
-        f.writeline(npc.notes.trim())?;
-      }
     }
 
     Ok(())
@@ -388,6 +383,17 @@ impl AgentToolset<GameStateView> for NpcsModule {
 
     state.set(&keypath, &list.to_string()).await?;
     Ok(format!("Removed {} note(s) from {key}.", indexes.len()))
+  }
+
+  /// Get the detail notes associated with the NPC identified by the given key.
+  /// @key Unique identifier of the NPC.
+  async fn get_notes(&self, state: GameStateView, key: String) -> anyhow::Result<String> {
+    let descriptor: NpcDescriptor = state
+      .get(&Self::id(), std::slice::from_ref(&key))
+      .await
+      .transpose()?
+      .ok_or_else(|| anyhow::anyhow!("NPC {key} not found"))?;
+    Ok(format!("NPC {} (ID {}) notes:\n{}", descriptor.name, key, descriptor.notes))
   }
 
   /// Rename an existing NPC, moving all of their known details to the new

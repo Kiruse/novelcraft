@@ -76,11 +76,6 @@ impl LocationsModule {
         f.write("Description: ")?;
         f.writeline(&location.description)?;
       }
-
-      if !location.notes.trim().is_empty() {
-        f.writeline("Notes:")?;
-        f.writeline(location.notes.trim())?;
-      }
     }
 
     Ok(())
@@ -150,7 +145,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     let descriptor = state
-      .get::<LocationDescriptor>(&Self::ID.to_string(), std::slice::from_ref(&key))
+      .get::<LocationDescriptor>(&Self::id(), std::slice::from_ref(&key))
       .await
       .transpose()?
       .ok_or_else(|| EngineError::not_found(format!("no location with unique ID {key}")))?;
@@ -221,7 +216,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
     let description = description.trim();
     if description.is_empty() {
       let existed = state
-        .get::<serde_json::Value>(&Self::ID.to_string(), std::slice::from_ref(&name))
+        .get::<serde_json::Value>(&Self::id(), std::slice::from_ref(&name))
         .await
         .transpose()?
         .is_some();
@@ -234,7 +229,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     let existed = state
-      .get::<serde_json::Value>(&Self::ID.to_string(), std::slice::from_ref(&name))
+      .get::<serde_json::Value>(&Self::id(), std::slice::from_ref(&name))
       .await
       .transpose()?
       .is_some();
@@ -245,6 +240,18 @@ impl AgentToolset<GameStateView> for LocationsModule {
     } else {
       Ok(format!("Location {name} added to the story."))
     }
+  }
+
+  /// Get the detail notes associated with the location identified by the
+  /// given key.
+  /// @key Unique identifier of the location.
+  async fn get_location_notes(&self, state: GameStateView, key: String) -> anyhow::Result<String> {
+    let descriptor: LocationDescriptor = state
+      .get(&Self::id(), std::slice::from_ref(&key))
+      .await
+      .transpose()?
+      .ok_or_else(|| anyhow::anyhow!("Location {key} not found"))?;
+    Ok(format!("Location {} (ID {}) notes:\n{}", descriptor.name, key, descriptor.notes))
   }
 
   /// Update the named location's description, replacing the known one.
@@ -299,7 +306,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
 
     let keypath = Keypath::Notes(key.clone()).into_keypath();
     let existing = state
-      .get::<String>(&Self::ID.to_string(), &keypath)
+      .get::<String>(&Self::id(), &keypath)
       .await
       .transpose()?
       .unwrap_or_default();
@@ -336,7 +343,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
 
     let keypath = Keypath::Notes(key.clone()).into_keypath();
     let existing = state
-      .get::<String>(&Self::ID.to_string(), &keypath)
+      .get::<String>(&Self::id(), &keypath)
       .await
       .transpose()?
       .unwrap_or_default();
@@ -379,14 +386,14 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     let Some(descriptor) = state
-      .get::<serde_json::Value>(&Self::ID.to_string(), std::slice::from_ref(&old_name))
+      .get::<serde_json::Value>(&Self::id(), std::slice::from_ref(&old_name))
       .await
       .transpose()?
     else {
       return Err(EngineError::not_found(format!("no location named {old_name}")).into());
     };
     if state
-      .get::<serde_json::Value>(&Self::ID.to_string(), std::slice::from_ref(&new_name))
+      .get::<serde_json::Value>(&Self::id(), std::slice::from_ref(&new_name))
       .await
       .transpose()?
       .is_some()
@@ -429,8 +436,8 @@ enum Keypath {
 impl Keypath {
   fn into_keypath(self) -> Vec<String> {
     match self {
-      Self::Description(name) => vec![name, "description".to_string()],
-      Self::Notes(name) => vec![name, "notes".to_string()],
+      Self::Description(key) => vec![key, "description".to_string()],
+      Self::Notes(key) => vec![key, "notes".to_string()],
     }
   }
 }

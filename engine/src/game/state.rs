@@ -424,7 +424,7 @@ mod tests {
 
   async fn timeline(state: &GameState) -> Option<String> {
     state.view("story".to_string())
-      .get::<String>(&"story".to_string(), &["timeline".to_string()])
+      .get::<String>(&"story".to_string(), &["tasks".to_string()])
       .await
       .transpose()
       .unwrap()
@@ -494,7 +494,7 @@ mod tests {
       vec![("t1".to_string(), "ok".to_string())],
     );
     turn.edits = vec![
-      (vec!["story".to_string(), "timeline".to_string()], "- [x] find a map".to_string()),
+      (vec!["story".to_string(), "tasks".to_string()], "- [x] find a map".to_string()),
       (vec!["npcs".to_string(), "Mira".to_string(), "mood".to_string()], "curious".to_string()),
     ];
 
@@ -544,7 +544,7 @@ mod tests {
       // Unknown module — skipped with a warning, not fatal.
       (vec!["ghost".to_string(), "key".to_string()], "x".to_string()),
       // Valid edit still applies.
-      (vec!["story".to_string(), "timeline".to_string()], "- [ ] done".to_string()),
+      (vec!["story".to_string(), "tasks".to_string()], "- [ ] done".to_string()),
     ];
 
     state.replay(&modules(), &[turn]).await.unwrap();
