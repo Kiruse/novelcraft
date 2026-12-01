@@ -2731,7 +2731,7 @@ dependencies = [
 [[package]]
 name = "kiruklaw-agent-loop"
 version = "0.1.0"
-source = "git+https://github.com/Kiruse/kiruklaw#6853e7e3d7f65f1cac68c1e1a627ccb68c1a64bf"
+source = "git+https://github.com/Kiruse/kiruklaw#1f9be9eba03f9b178b88c45896418ac8f9a0136d"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2754,7 +2754,7 @@ dependencies = [
 [[package]]
 name = "kiruklaw-macros"
 version = "0.1.0"
-source = "git+https://github.com/Kiruse/kiruklaw#6853e7e3d7f65f1cac68c1e1a627ccb68c1a64bf"
+source = "git+https://github.com/Kiruse/kiruklaw#1f9be9eba03f9b178b88c45896418ac8f9a0136d"
 dependencies = [
  "proc-macro2",
  "quote",

@@ -5,7 +5,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use itertools::Itertools;
-use kiruklaw_agent_loop::{AgentLoop, AgentMessageChunk, ContextProvider, Conversation, ConversationMessage, OpenAiCompatible};
+use kiruklaw_agent_loop::{AgentLoop, AgentMessageChunk, ContextProvider, Conversation, ConversationMessage, OpenAiCompatible, OpenAiRole};
 use kiruklaw_agent_loop::openai::OpenAiReasoningConfig;
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
@@ -296,12 +296,44 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
   pub async fn effective_prompt(&mut self) -> Result<String, EngineError> {
     let modids = self.module_ids();
     self.refresh_module_context_cache(&modids).await?;
-    // Render exactly what the DM would receive next: when the agent loop
-    // hides tool history, the old tool calls & results are stripped here too.
-    let hide_tool_history = self.agent_loop.as_ref()
-      .map(|loop_| loop_.hide_tool_history)
-      .unwrap_or(false);
-    Ok(render_conversation(&self.conversation(&modids)?, hide_tool_history))
+
+    let mut msgs = self.conversation(&modids)?.as_openai_msgs();
+
+    if let Some(agent_loop) = &self.agent_loop {
+      msgs = agent_loop.strip_tool_history(msgs);
+    }
+
+    let mut out = String::new();
+    for msg in msgs {
+      match msg.role {
+        OpenAiRole::System => {
+          out.push_str("[system]\n");
+          out.push_str(&msg.content);
+        }
+        OpenAiRole::User => {
+          out.push_str("\n\n[user]\n");
+          out.push_str(&msg.content);
+        }
+        OpenAiRole::Assistant => {
+          out.push_str("\n\n[assistant]\n");
+          out.push_str(&msg.content);
+          if let Some(tool_calls) = &msg.tool_calls {
+            for tc in tool_calls {
+              out.push_str(&format!("\n\n[tool call: {}]\n{}", tc.function.name, tc.function.arguments));
+            }
+          }
+        }
+        OpenAiRole::Tool => {
+          out.push_str(&format!(
+            "\n\n[tool response {}]\n{}",
+            msg.tool_call_id.unwrap_or_default(),
+            msg.content,
+          ));
+        }
+      }
+    }
+
+    Ok(out)
   }
 
   /// Get the active profile. Resolves the [NovelCraftConfig::active_profile]
@@ -602,50 +634,6 @@ impl OpenAiCompatible for EngineModel {
   }
 }
 
-/// Render a conversation into a readable, label-prefixed transcript for
-/// debugging (as shown in the sidebar's effective prompt section).
-/// Render a conversation the way the DM would see it. When
-/// `hide_tool_history` is set (mirroring `AgentLoop::hide_tool_history`),
-/// tool responses are omitted and tool-call-only assistant messages are
-/// skipped, so the display matches the stripped request payload.
-fn render_conversation(conv: &Conversation, hide_tool_history: bool) -> String {
-  let mut out = String::new();
-  for msg in &conv.messages {
-    match msg {
-      ConversationMessage::System { content } => {
-        out.push_str("[system]\n");
-        out.push_str(content);
-      }
-      ConversationMessage::User { content } => {
-        out.push_str("\n\n[user]\n");
-        out.push_str(content);
-      }
-      ConversationMessage::Assistant { content, tool_calls } => {
-        if hide_tool_history && content.trim().is_empty() {
-          // Tool-call carrier message; with the calls hidden it carries
-          // nothing the model would pay attention to.
-          continue;
-        }
-        out.push_str("\n\n[assistant]\n");
-        out.push_str(content);
-        if !hide_tool_history {
-          for tc in tool_calls {
-            out.push_str(&format!("\n\n[tool call: {}]\n{}", tc.name, tc.arguments));
-          }
-        }
-      }
-      ConversationMessage::Tool { id, content } => {
-        if hide_tool_history {
-          continue;
-        }
-        out.push_str(&format!("\n\n[tool response {id}]\n{content}"));
-      }
-    }
-  }
-  out.push('\n');
-  out
-}
-
 /// Insert [`TOOL_REMINDER`] as a system message immediately before the
 /// latest user prompt (the last `User` message), so the DM is reminded to
 /// document the turn right as it receives the player's input. A conversation
@@ -670,14 +658,8 @@ fn build_agent_loop(
 ) -> Option<AgentLoop<GameStateView>> {
   let mut agent_loop = agent_loop.unwrap_or_default();
   config.contribute(Some(&mut agent_loop));
-  // Old tool calls & results are redundant tokens: module contexts and the
-  // rolling story summary re-inject the relevant state on every prompt, and
-  // the DM's narrative text reflects their outcomes. The DM plans with
-  // reasoning (medium effort, OpenRouter-unified `reasoning` parameter) so
-  // it documents the turn via its tools before narrating; models without
-  // reasoning support ignore the parameter.
   Some(agent_loop
-    .with_hide_tool_history(true)
+    .with_retain_tool_history(Some(5))
     .with_reasoning(Some(OpenAiReasoningConfig {
       effort: Some("medium".to_string()),
       ..Default::default()
