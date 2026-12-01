@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
 use kiruklaw_agent_loop::{AgentToolset, toolset};
-use log::warn;
 use serde::{Deserialize, Serialize};
 
 use crate::error::EngineError;
@@ -15,20 +14,49 @@ use crate::util::prompting::{PromptFormatter, PromptifyResult};
 pub struct LocationsModule {}
 
 impl LocationsModule {
-  /// Read all locations tracked in this module's gamestate, keyed & ordered by name.
+  /// Assemble locations from the raw state map, keyed & ordered by their
+  /// state key (the unique ID). Names fall back to the state key when
+  /// unset — entries recorded before the unique-ID scheme are keyed by
+  /// name.
+  fn assemble(raw: HashMap<String, LocationDescriptor>) -> BTreeMap<String, LocationDescriptor> {
+    raw
+      .into_iter()
+      .filter(|(key, _)| !key.trim().is_empty())
+      .map(|(key, mut location)| {
+        if location.name.trim().is_empty() {
+          location.name = key.clone();
+        }
+        (key, location)
+      })
+      .collect()
+  }
+
+  /// Read all locations tracked in this module's gamestate, keyed & ordered
+  /// by their unique ID.
   async fn read(state: &GameState) -> Result<BTreeMap<String, LocationDescriptor>, EngineError> {
     let Some(module) = state.get(&Self::id()) else {
       return Ok(Default::default());
     };
-    let locations: HashMap<String, LocationDescriptor> = module.get_all().await?;
-    Ok(locations
-      .into_iter()
-      .filter(|(name, _)| !name.trim().is_empty())
-      .map(|(name, mut location)| {
-        location.name = name.clone();
-        (name, location)
-      })
-      .collect())
+    Ok(Self::assemble(module.get_all().await?))
+  }
+
+  /// Read all locations from a tool context view, keyed & ordered by their
+  /// unique ID.
+  async fn read_view(view: &GameStateView) -> Result<BTreeMap<String, LocationDescriptor>, EngineError> {
+    Ok(Self::assemble(view.get_all().await?))
+  }
+
+  /// Derive the next unique location ID (`loc-{n}`) from the existing
+  /// state keys. Deterministic by construction: replaying a session
+  /// re-dispatches recorded tool calls, which must regenerate the very
+  /// same IDs — random IDs would diverge from those the agent recorded in
+  /// follow-up calls.
+  fn next_id(existing: impl Iterator<Item = String>) -> String {
+    let max = existing
+      .filter_map(|key| key.strip_prefix("loc-")?.parse::<u64>().ok())
+      .max()
+      .unwrap_or(0);
+    format!("loc-{}", max + 1)
   }
 
   pub async fn context(&self, state: GameState, f: &mut PromptFormatter) -> PromptifyResult {
@@ -39,15 +67,10 @@ impl LocationsModule {
       return Ok(());
     }
 
-    f.writeline("## Locations")?;
-    for (name, location) in &locations {
-      if name.trim().is_empty() {
-        warn!("Location missing name");
-        continue;
-      }
-
-      f.write("### ")?;
-      f.writeline(name)?;
+    f.titleline(2, "Locations")?;
+    for (key, location) in &locations {
+      f.titleline(3, &location.name)?;
+      f.writeline(&format!("Unique ID: {key}"))?;
 
       if !location.description.trim().is_empty() {
         f.write("Description: ")?;
@@ -66,6 +89,115 @@ impl LocationsModule {
 
 #[toolset(strip_suffix = "module")]
 impl AgentToolset<GameStateView> for LocationsModule {
+  /// Register a NEW place of interest in the story and obtain its unique
+  /// ID. Locations are singular places — buildings, rooms, landmarks,
+  /// towns. Fails if a location with this name is already tracked — use
+  /// `update_location` to refine an existing one instead. Provide whatever
+  /// details are currently known; missing details can be filled in later
+  /// via `update_location` as the story reveals them.
+  /// @name Name of the location to add.
+  /// @description Appearance & atmosphere of this location. Leave empty if not yet known.
+  async fn add_location(
+    &self,
+    state: GameStateView,
+    name: String,
+    description: String,
+  ) -> anyhow::Result<String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+      return Err(EngineError::validation("location name must not be empty").into());
+    }
+
+    let locations = Self::read_view(&state).await?;
+    let name_lower = name.to_lowercase();
+    for (key, location) in &locations {
+      if location.name.trim().to_lowercase() == name_lower {
+        return Err(EngineError::validation(format!(
+          "a location named {name} already exists (unique ID: {key}) - use update_location to refine it instead"
+        )).into());
+      }
+    }
+
+    let id = Self::next_id(locations.into_keys());
+    state.set(&[id.clone(), "name".to_string()], &name).await?;
+    let description = description.trim();
+    if !description.is_empty() {
+      state.set(&[id.clone(), "description".to_string()], &description).await?;
+    }
+
+    Ok(format!("Location {name} added to the story (unique ID: {id})"))
+  }
+
+  /// Update an EXISTING location by its unique ID: refine its description
+  /// or rename it. Fails if no location with this unique ID is tracked —
+  /// use `add_location` for new locations. Only the provided, non-empty
+  /// fields are changed; omitted or empty fields keep their currently
+  /// known values. The unique ID never changes — not even on rename. Notes
+  /// are managed separately via `add_note` / `remove_note`.
+  /// @key Unique ID of the location to update, as returned by add_location & shown in context.
+  /// @name New name to rename the location to. Omit or leave empty to keep the current name.
+  /// @description New appearance & atmosphere of this location. Omit or leave empty to keep the currently known description.
+  async fn update_location(
+    &self,
+    state: GameStateView,
+    key: String,
+    name: Option<String>,
+    description: Option<String>,
+  ) -> anyhow::Result<String> {
+    let key = key.trim().to_string();
+    if key.is_empty() {
+      return Err(EngineError::validation("location ID must not be empty").into());
+    }
+
+    let descriptor = state
+      .get::<LocationDescriptor>(&Self::ID.to_string(), std::slice::from_ref(&key))
+      .await
+      .transpose()?
+      .ok_or_else(|| EngineError::not_found(format!("no location with unique ID {key}")))?;
+    let current_name = if descriptor.name.trim().is_empty() {
+      key.clone()
+    } else {
+      descriptor.name.trim().to_string()
+    };
+
+    // Renaming rewrites the `name` field; the unique ID (state key) is stable.
+    let new_name = name
+      .as_deref()
+      .map(str::trim)
+      .filter(|n| !n.is_empty() && *n != current_name)
+      .map(str::to_string);
+    if let Some(new_name) = &new_name {
+      for (other_key, location) in &Self::read_view(&state).await? {
+        if *other_key != key && location.name.trim().to_lowercase() == new_name.to_lowercase() {
+          return Err(EngineError::validation(format!(
+            "a location named {new_name} already exists (unique ID: {other_key})"
+          )).into());
+        }
+      }
+      state.set(&[key.clone(), "name".to_string()], new_name).await?;
+    }
+
+    let description = description
+      .as_deref()
+      .map(str::trim)
+      .filter(|d| !d.is_empty())
+      .map(str::to_string);
+    if new_name.is_none() && description.is_none() {
+      return Err(EngineError::validation(format!(
+        "no updates provided for location {current_name} ({key}): provide at least one of name or description"
+      )).into());
+    }
+    if let Some(description) = &description {
+      state.set(&[key.clone(), "description".to_string()], description).await?;
+    }
+
+    match (&new_name, description.is_none()) {
+      (Some(new_name), true) => Ok(format!("Location {current_name} renamed to {new_name} (unique ID: {key}).")),
+      (Some(new_name), false) => Ok(format!("Location {current_name} renamed to {new_name} and updated (unique ID: {key}).")),
+      (None, _) => Ok(format!("Location {current_name} updated.")),
+    }
+  }
+
   /// Add a new location to the story or refine an existing one. Locations
   /// are singular places of interest — buildings, rooms, landmarks, towns.
   /// Only non-empty values are written — already known details are never
@@ -73,12 +205,14 @@ impl AgentToolset<GameStateView> for LocationsModule {
   /// noteworthy place or you learn/refine something about an existing one.
   /// @name Name of the location to add or update.
   /// @description Appearance & atmosphere of this location. Leave empty to keep the currently known description.
+  /// @deprecated LLMs are really bad with knowing when to insert or update
+  #[tool(hidden)]
   async fn upsert_location(
     &self,
     state: GameStateView,
     name: String,
     description: String,
-  ) -> Result<String, anyhow::Error> {
+  ) -> anyhow::Result<String> {
     let name = name.trim().to_string();
     if name.is_empty() {
       return Err(EngineError::validation("location name must not be empty").into());
@@ -117,12 +251,14 @@ impl AgentToolset<GameStateView> for LocationsModule {
   /// Use this when a location changes in some relevant way.
   /// @name Name of the location whose description to update.
   /// @description The location's new appearance & atmosphere.
+  /// @deprecated as it is now just part of [Self::update_location].
+  #[tool(hidden)]
   async fn update_description(
     &self,
     state: GameStateView,
     name: String,
     description: String,
-  ) -> Result<String, anyhow::Error> {
+  ) -> anyhow::Result<String> {
     let name = name.trim().to_string();
     if name.is_empty() {
       return Err(EngineError::validation("location name must not be empty").into());
@@ -140,24 +276,28 @@ impl AgentToolset<GameStateView> for LocationsModule {
 
   /// Add a concise bullet point to the named location's notes. Use this to
   /// record noteworthy facts about the place as the story reveals them.
-  /// @name Name of the location to add a note to.
-  /// @note The concise note to add. Multiple notes may be separated by newlines; a leading "- " is optional.
+  /// @key Unique ID of the location to add this note to.
+  /// @note The concise note to add. Multiple notes may be separated by newlines.
   async fn add_note(
     &self,
     state: GameStateView,
-    name: String,
+    #[tool(alias = "name")]
+    key: String,
     note: String,
-  ) -> Result<String, anyhow::Error> {
-    let name = name.trim().to_string();
-    if name.is_empty() {
-      return Err(EngineError::validation("location name must not be empty").into());
+  ) -> anyhow::Result<String> {
+    let key = key.trim().to_string();
+    if key.is_empty() {
+      return Err(EngineError::validation("location ID must not be empty").into());
+    }
+    if !Self::read_view(&state).await?.contains_key(&key) {
+      return Err(EngineError::not_found(format!("no location with unique ID {key}")).into());
     }
     let items = normalize_notes(&note);
     if items.is_empty() {
       return Err(EngineError::validation("note must not be empty").into());
     }
 
-    let keypath = Keypath::Notes(name.clone()).into_keypath();
+    let keypath = Keypath::Notes(key.clone()).into_keypath();
     let existing = state
       .get::<String>(&Self::ID.to_string(), &keypath)
       .await
@@ -167,22 +307,26 @@ impl AgentToolset<GameStateView> for LocationsModule {
     list.0.extend(items);
 
     state.set(&keypath, &list.to_string()).await?;
-    Ok(format!("Note added to {name}."))
+    Ok(format!("Note added to location {key}."))
   }
 
   /// Remove a bullet point from the named location's notes, matching its
   /// text (case-insensitive).
-  /// @name Name of the location to remove a note from.
-  /// @note The note to remove, matching the bullet's text. Multiple notes may be separated by newlines; a leading "- " is optional.
+  /// @key Unique ID of the location whose note to remove.
+  /// @note The note to remove, matching the bullet's text. Multiple notes to remove may be separated by newlines.
   async fn remove_note(
     &self,
     state: GameStateView,
-    name: String,
+    #[tool(alias = "name")]
+    key: String,
     note: String,
-  ) -> Result<String, anyhow::Error> {
-    let name = name.trim().to_string();
-    if name.is_empty() {
-      return Err(EngineError::validation("location name must not be empty").into());
+  ) -> anyhow::Result<String> {
+    let key = key.trim().to_string();
+    if key.is_empty() {
+      return Err(EngineError::validation("location ID must not be empty").into());
+    }
+    if !Self::read_view(&state).await?.contains_key(&key) {
+      return Err(EngineError::not_found(format!("no location with unique ID {key}")).into());
     }
     let targets: Vec<String> =
       normalize_notes(&note).into_iter().map(|t| t.to_lowercase()).collect();
@@ -190,7 +334,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
       return Err(EngineError::validation("note must not be empty").into());
     }
 
-    let keypath = Keypath::Notes(name.clone()).into_keypath();
+    let keypath = Keypath::Notes(key.clone()).into_keypath();
     let existing = state
       .get::<String>(&Self::ID.to_string(), &keypath)
       .await
@@ -206,23 +350,25 @@ impl AgentToolset<GameStateView> for LocationsModule {
       .collect();
     let removed = removed - remaining.len();
     if removed == 0 {
-      return Ok(format!("No matching note found for {name}."));
+      return Ok(format!("No matching note found for {key}."));
     }
 
     state.set(&keypath, &BulletList(remaining).to_string()).await?;
-    Ok(format!("Removed {removed} note(s) from {name}."))
+    Ok(format!("Removed {removed} note(s) from {key}."))
   }
 
   /// Rename an existing location, moving all of its known details to the
   /// new name.
   /// @old_name Current name of the location.
   /// @new_name The location's new name.
+  /// @deprecated as it is now just part of [Self::update_location].
+  #[tool(hidden)]
   async fn rename_location(
     &self,
     state: GameStateView,
     old_name: String,
     new_name: String,
-  ) -> Result<String, anyhow::Error> {
+  ) -> anyhow::Result<String> {
     let old_name = old_name.trim().to_string();
     let new_name = new_name.trim().to_string();
     if old_name.is_empty() || new_name.is_empty() {
@@ -262,7 +408,8 @@ impl From<LocationsModule> for super::GameplayModule {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LocationDescriptor {
-  /// Name of this location.
+  /// Name of this location. Rewritten on rename (update_location); the
+  /// state key (the unique ID) never changes.
   #[serde(default)]
   pub name: String,
   /// Appearance & atmosphere of this location.
@@ -450,6 +597,10 @@ mod tests {
     let module = LocationsModule::default();
 
     module
+      .upsert_location(view.clone(), "Mill".to_string(), "riverside".to_string())
+      .await
+      .unwrap();
+    module
       .add_note(view.clone(), "Mill".to_string(), "the miller owes a debt".to_string())
       .await
       .unwrap();
@@ -505,5 +656,194 @@ mod tests {
     let mut f = PromptFormatter::new();
     LocationsModule::default().context(state(), &mut f).await.unwrap();
     assert!(f.finish().trim().is_empty());
+  }
+
+  #[tokio::test]
+  async fn add_location_assigns_sequential_ids() {
+    let state = state();
+    let view = state.view(LocationsModule::ID.to_string());
+    let module = LocationsModule::default();
+
+    let msg = module
+      .add_location(
+        view.clone(),
+        "The Rusty Flagon".to_string(),
+        "a smoke-filled tavern by the docks".to_string(),
+      )
+      .await
+      .unwrap();
+    assert!(msg.contains("loc-1"));
+
+    let msg = module
+      .add_location(view.clone(), "Old Mill".to_string(), "riverside".to_string())
+      .await
+      .unwrap();
+    assert!(msg.contains("loc-2"));
+
+    let locations = LocationsModule::read(&state).await.unwrap();
+    let flagon = locations.get("loc-1").unwrap();
+    assert_eq!(flagon.name, "The Rusty Flagon");
+    assert_eq!(flagon.description, "a smoke-filled tavern by the docks");
+
+    // Duplicate names (any casing) are rejected — refinement goes through update_location.
+    assert!(
+      module
+        .add_location(view.clone(), "OLD MILL".to_string(), "elsewhere".to_string())
+        .await
+        .is_err()
+    );
+
+    // A name-only registration is valid; details follow later via update_location.
+    let msg = module
+      .add_location(view, "Unnamed Shrine".to_string(), String::new())
+      .await
+      .unwrap();
+    assert!(msg.contains("loc-3"));
+    let shrine = LocationsModule::read(&state).await.unwrap().remove("loc-3").unwrap();
+    assert_eq!(shrine.name, "Unnamed Shrine");
+    assert_eq!(shrine.description, "");
+    assert_eq!(shrine.notes, "");
+  }
+
+  #[tokio::test]
+  async fn context_shows_unique_id_first() {
+    let state = state();
+    let view = state.view(LocationsModule::ID.to_string());
+    LocationsModule::default()
+      .add_location(view, "Mill".to_string(), "riverside mill".to_string())
+      .await
+      .unwrap();
+
+    let mut f = PromptFormatter::new();
+    LocationsModule::default().context(state, &mut f).await.unwrap();
+    let text = f.finish();
+
+    assert!(text.contains("### Mill"));
+    let id_pos = text.find("Unique ID: loc-1").unwrap();
+    let description_pos = text.find("Description:").unwrap();
+    assert!(id_pos < description_pos);
+  }
+
+  #[tokio::test]
+  async fn update_location_refines_and_renames() {
+    let state = state();
+    let view = state.view(LocationsModule::ID.to_string());
+    let module = LocationsModule::default();
+
+    module
+      .add_location(view.clone(), "Old Keep".to_string(), "crumbling walls".to_string())
+      .await
+      .unwrap();
+    module
+      .add_note(view.clone(), "loc-1".to_string(), "haunted since the siege".to_string())
+      .await
+      .unwrap();
+    // An off-registry detail (e.g. from a manual sidebar edit) must survive updates:
+    view
+      .apply_edit(&["loc-1".to_string(), "mood".to_string()], "eerie")
+      .await
+      .unwrap();
+
+    // Renaming rewrites the name field; the unique ID stays stable:
+    let msg = module
+      .update_location(
+        view.clone(),
+        "loc-1".to_string(),
+        Some("Ravencrest Keep".to_string()),
+        Some("restored battlements".to_string()),
+      )
+      .await
+      .unwrap();
+    assert!(msg.contains("Ravencrest Keep"));
+    assert!(msg.contains("loc-1"));
+
+    let locations = LocationsModule::read(&state).await.unwrap();
+    assert_eq!(locations.len(), 1);
+    let keep = locations.get("loc-1").unwrap();
+    assert_eq!(keep.name, "Ravencrest Keep");
+    assert_eq!(keep.description, "restored battlements");
+    assert!(keep.notes.contains("haunted since the siege"));
+
+    // Off-registry details survive:
+    let mood = view
+      .get::<String>(&LocationsModule::ID.to_string(), &["loc-1".to_string(), "mood".to_string()])
+      .await
+      .transpose()
+      .unwrap();
+    assert_eq!(mood.as_deref(), Some("eerie"));
+  }
+
+  #[tokio::test]
+  async fn update_location_validates() {
+    let state = state();
+    let view = state.view(LocationsModule::ID.to_string());
+    let module = LocationsModule::default();
+    module
+      .add_location(view.clone(), "Keep".to_string(), "old".to_string())
+      .await
+      .unwrap();
+    module
+      .add_location(view.clone(), "Mill".to_string(), "riverside".to_string())
+      .await
+      .unwrap();
+
+    // Unknown unique ID:
+    assert!(
+      module
+        .update_location(view.clone(), "loc-9".to_string(), None, Some("x".to_string()))
+        .await
+        .is_err()
+    );
+    // Empty key:
+    assert!(
+      module
+        .update_location(view.clone(), "  ".to_string(), None, Some("x".to_string()))
+        .await
+        .is_err()
+    );
+    // No updates at all (also: empty strings count as omitted):
+    assert!(
+      module
+        .update_location(view.clone(), "loc-1".to_string(), None, Some("  ".to_string()))
+        .await
+        .is_err()
+    );
+    // A same-name "rename" is not an update:
+    assert!(
+      module
+        .update_location(view.clone(), "loc-1".to_string(), Some("Keep".to_string()), None)
+        .await
+        .is_err()
+    );
+    // Renaming onto a taken name:
+    assert!(
+      module
+        .update_location(view.clone(), "loc-1".to_string(), Some("Mill".to_string()), None)
+        .await
+        .is_err()
+    );
+
+    // Nothing changed overall:
+    let locations = LocationsModule::read(&state).await.unwrap();
+    assert_eq!(locations.len(), 2);
+    assert_eq!(locations.get("loc-1").unwrap().name, "Keep");
+    assert_eq!(locations.get("loc-1").unwrap().description, "old");
+    assert_eq!(locations.get("loc-2").unwrap().name, "Mill");
+    assert_eq!(locations.get("loc-2").unwrap().description, "riverside");
+  }
+
+  #[tokio::test]
+  async fn notes_require_a_known_location() {
+    let state = state();
+    let view = state.view(LocationsModule::ID.to_string());
+    let module = LocationsModule::default();
+    // A typo'd or hallucinated unique ID must not create an orphan entry:
+    assert!(
+      module
+        .add_note(view.clone(), "loc-404".to_string(), "ghost note".to_string())
+        .await
+        .is_err()
+    );
+    assert!(LocationsModule::read(&state).await.unwrap().is_empty());
   }
 }

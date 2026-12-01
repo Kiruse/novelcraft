@@ -58,6 +58,7 @@ impl PromptFormatter {
     result
   }
 
+  /// Write the given text to the prompt stream.
   pub fn write(&mut self, s: &str) -> PromptifyResult {
     let indent_str = " ".repeat(self.indent);
     let mut chars = s.chars().peekable();
@@ -124,15 +125,56 @@ impl PromptFormatter {
     Ok(())
   }
 
+  /// Convenience method of [Self::write] + [Self::newline].
   #[inline]
   pub fn writeline(&mut self, s: &str) -> PromptifyResult {
     self.write(s)?;
     self.newline()
   }
 
+  /// Write a title of given depth to the prompt, ensuring there are at least
+  /// 2 newlines ahead of it. Omits trailing newline in case you need to add
+  /// more text.
+  pub fn title(&mut self, depth: usize, label: &str) -> PromptifyResult {
+    self.ensure_nls(2)?;
+    for _ in 0..depth {
+      self.write("#")?;
+    }
+    self.write(" ")?;
+    self.write(label)
+  }
+
+  /// Convenience method of [Self::title] followed by [Self::newline].
+  #[inline(always)]
+  pub fn titleline(&mut self, depth: usize, label: &str) -> PromptifyResult {
+    self.title(depth, label)?;
+    self.newline()
+  }
+
+  /// Write a newline to the prompt.
   #[inline(always)]
   pub fn newline(&mut self) -> PromptifyResult {
     self.write("\n")
+  }
+
+  /// Ensure there are `count` newlines at the current location.
+  pub fn ensure_nls(&mut self, mut count: usize) -> PromptifyResult {
+    let existing = self.buf
+      .chars()
+      .rev()
+      .take_while(|c| c.is_whitespace())
+      .filter(|c| *c == '\n')
+      .count();
+    if existing > count {
+      return Ok(());
+    }
+
+    count = count - existing;
+    while count > 0 {
+      self.newline()?;
+      count = count - 1;
+    }
+    Ok(())
   }
 
   #[inline(always)]

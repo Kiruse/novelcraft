@@ -47,7 +47,7 @@ impl PlayerModule {
       .await
       .unwrap_or_default();
     if !apparel.trim().is_empty() {
-      f.writeline("## Player Character")?;
+      f.titleline(2, "Player Character")?;
       f.write("Apparel: ")?;
       f.writeline(&apparel)?;
     }

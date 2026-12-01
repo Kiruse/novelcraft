@@ -59,8 +59,8 @@ pub fn module_context(module_id: &str) -> Box<dyn ModuleContext> {
 
 // ── Default tree renderer ────────────────────────────────────────────────────
 
-/// Fallback renderer: shows the module state as a tree of labeled,
-/// editable leaves.
+/// Fallback renderer: shows the module state as a collapsible tree of
+/// labeled, editable leaves.
 pub struct DefaultModuleContext {
   title: String,
 }
@@ -98,7 +98,15 @@ impl ModuleContext for DefaultModuleContext {
     rsx! {
       div { class: "flex flex-col gap-3 text-sm",
         for (key, child) in entries {
-          { render_node(child, key.clone(), vec![key], editable, editing, on_commit) }
+          StateNode {
+            key: "{key}",
+            label: node_label(&key, child),
+            value: child.clone(),
+            path: vec![key.clone()],
+            editable,
+            editing,
+            on_commit,
+          }
         }
       }
     }
@@ -112,39 +120,118 @@ fn child_path(path: &StatePath, segment: impl Into<String>) -> StatePath {
   path
 }
 
-fn render_node(
-  value: &Value,
-  key: String,
+/// Label of a state tree node: when the node is an object carrying both a
+/// `name` and an `id`/`key` (its own fields, else the map key it lives
+/// under), the label is `{name} ({id|key})`; otherwise the key itself.
+fn node_label(key: &str, value: &Value) -> String {
+  let Some(map) = value.as_object() else { return key.to_string() };
+  let Some(name) = map.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()) else {
+    return key.to_string();
+  };
+  let id = map
+    .get("id")
+    .and_then(Value::as_str)
+    .map(str::trim)
+    .filter(|id| !id.is_empty())
+    .or_else(|| map.get("key").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()))
+    .unwrap_or(key);
+  if id == name {
+    name.to_string()
+  } else {
+    format!("{name} ({id})")
+  }
+}
+
+/// A collapsible node header: a `▾/▸` toggle button (collapsed by default)
+/// revealing its children when open.
+#[derive(Props, Clone, PartialEq)]
+struct CollapsibleProps {
+  label: String,
+  children: Element,
+}
+
+#[component]
+fn Collapsible(props: CollapsibleProps) -> Element {
+  let CollapsibleProps { label, children } = props;
+  let mut open = use_signal(|| false);
+
+  rsx! {
+    div { class: "flex flex-col gap-1",
+      button {
+        class: "flex flex-row items-center gap-1 w-full text-left text-nc-label text-xs cursor-pointer hover:opacity-80",
+        onclick: move |_| open.toggle(),
+        span { class: "w-3 flex-none", { if *open.read() { "\u{25be}" } else { "\u{25b8}" } } }
+        span { { label } }
+      }
+      { open.read().then(move || rsx! {
+          div { class: "flex flex-col gap-1 pl-3", { children } }
+      }) }
+    }
+  }
+}
+
+/// A node in the module state tree. Intermediate nodes (objects & arrays)
+/// render a collapsible header; leaves render through [`editable_leaf`].
+#[derive(Props, Clone, PartialEq)]
+struct StateNodeProps {
+  label: String,
+  value: Value,
   path: StatePath,
   editable: bool,
   editing: Signal<EditingLeaf>,
   on_commit: EventHandler<(StatePath, String)>,
-) -> Element {
+}
+
+#[component]
+fn StateNode(props: StateNodeProps) -> Element {
+  let StateNodeProps { label, value, path, editable, editing, on_commit } = props;
+
   match value {
-    Value::Object(map) => rsx! {
-      div { class: "flex flex-col gap-1", key: "{key}",
-        span { class: "text-nc-label text-xs", { key } }
-        div { class: "flex flex-col gap-1 pl-3",
-          for (child_key, child) in map {
-            { render_node(child, child_key.clone(), child_path(&path, child_key.clone()), editable, editing, on_commit) }
+    Value::Object(map) => {
+      let children: Vec<(String, Value)> =
+        map.iter().map(|(key, child)| (key.clone(), child.clone())).collect();
+      rsx! {
+        Collapsible { label,
+          div { class: "flex flex-col gap-1",
+            for (child_key, child) in children {
+              StateNode {
+                key: "{child_key}",
+                label: node_label(&child_key, &child),
+                value: child,
+                path: child_path(&path, child_key),
+                editable,
+                editing,
+                on_commit,
+              }
+            }
           }
         }
       }
-    },
-    Value::Array(items) => rsx! {
-      div { class: "flex flex-col gap-1", key: "{key}",
-        span { class: "text-nc-label text-xs", { key } }
-        div { class: "flex flex-col gap-1 pl-3",
-          for (idx, child) in items.iter().enumerate() {
-            { render_node(child, format!("[{idx}]"), child_path(&path, idx.to_string()), editable, editing, on_commit) }
+    }
+    Value::Array(items) => {
+      let children: Vec<Value> = items.to_vec();
+      rsx! {
+        Collapsible { label,
+          div { class: "flex flex-col gap-1",
+            for (idx, child) in children.iter().enumerate() {
+              StateNode {
+                key: "[{idx}]",
+                label: node_label(&format!("[{idx}]"), child),
+                value: child.clone(),
+                path: child_path(&path, idx.to_string()),
+                editable,
+                editing,
+                on_commit,
+              }
+            }
           }
         }
       }
-    },
+    }
     _ => rsx! {
-      div { class: "flex flex-col gap-0.5", key: "{key}",
-        span { class: "text-nc-label text-xs", { key } }
-        { editable_leaf(path, value, editable, editing, on_commit) }
+      div { class: "flex flex-col gap-0.5",
+        span { class: "text-nc-label text-xs", { label } }
+        { editable_leaf(path, &value, editable, editing, on_commit) }
       }
     },
   }
@@ -245,7 +332,7 @@ pub fn set_path(state: &Value, path: &[String], value: Value) -> Value {
 
 // ── Story module ─────────────────────────────────────────────────────────────
 
-/// Custom renderer for the story module: timeline, rolling summary &
+/// Custom renderer for the story module: tasks, rolling summary &
 /// agent-maintained chapters, with editable leaves.
 pub struct StoryModuleContext;
 
@@ -259,7 +346,7 @@ impl ModuleContext for StoryModuleContext {
   }
 
   fn has_content(&self, state: &Value) -> bool {
-    !state.get("timeline").and_then(Value::as_str).unwrap_or_default().trim().is_empty()
+    !state.get("tasks").and_then(Value::as_str).unwrap_or_default().trim().is_empty()
       || !state.get("summary").and_then(Value::as_str).unwrap_or_default().trim().is_empty()
       || state.get("chapters").and_then(Value::as_array).is_some_and(|chapters| {
         chapters.iter().any(|chapter| {
@@ -276,18 +363,16 @@ impl ModuleContext for StoryModuleContext {
     editing: Signal<EditingLeaf>,
     on_commit: EventHandler<(StatePath, String)>,
   ) -> Element {
-    let timeline = state.get("timeline").and_then(Value::as_str).unwrap_or_default();
+    let tasks = state.get("tasks").and_then(Value::as_str).unwrap_or_default();
     let summary = state.get("summary").and_then(Value::as_str).unwrap_or_default();
     let chapters = state.get("chapters").and_then(Value::as_array).cloned().unwrap_or_default();
 
     rsx! {
       div { class: "flex flex-col gap-3 text-sm",
-        div { class: "flex flex-col gap-1",
-          div { class: "text-nc-label", "Timeline" }
-          { editable_leaf(vec!["timeline".to_string()], &Value::String(timeline.to_string()), editable, editing, on_commit) }
+        Collapsible { label: "Tasks".to_string(),
+          { editable_leaf(vec!["tasks".to_string()], &Value::String(tasks.to_string()), editable, editing, on_commit) }
         }
-        div { class: "flex flex-col gap-1",
-          div { class: "text-nc-label", "Summary" }
+        Collapsible { label: "Summary".to_string(),
           { editable_leaf(vec!["summary".to_string()], &Value::String(summary.to_string()), editable, editing, on_commit) }
         }
         div { class: "flex flex-col gap-2",
@@ -297,8 +382,7 @@ impl ModuleContext for StoryModuleContext {
               let title = chapter.get("title").and_then(Value::as_str).unwrap_or_default();
               let notes = chapter.get("notes").and_then(Value::as_str).unwrap_or_default();
               rsx! {
-                div { class: "flex flex-col gap-1", key: "{idx}",
-                  span { class: "text-nc-label text-xs", "Chapter {idx + 1}" }
+                Collapsible { key: "{idx}", label: format!("Chapter {}", idx + 1),
                   { editable_leaf(
                       vec!["chapters".to_string(), idx.to_string(), "title".to_string()],
                       &Value::String(title.to_string()),
@@ -327,6 +411,30 @@ impl ModuleContext for StoryModuleContext {
 mod tests {
   use super::*;
   use serde_json::json;
+
+  #[test]
+  fn node_label_prefers_name_and_id() {
+    // Internal `id` field wins over the map key.
+    let npc = json!({"id": "npc-1", "name": "Mira", "apparel": "cloak"});
+    assert_eq!(node_label("npc-1", &npc), "Mira (npc-1)");
+
+    // Internal `key` field is used when there is no `id`.
+    let item = json!({"key": "k-1", "name": "Keyed"});
+    assert_eq!(node_label("ignored", &item), "Keyed (k-1)");
+
+    // Falls back to the map key when the object carries no id/key field.
+    let npc = json!({"name": "Mira"});
+    assert_eq!(node_label("npc-2", &npc), "Mira (npc-2)");
+
+    // Legacy entries keyed by name render without a redundant suffix.
+    let npc = json!({"name": "Mira"});
+    assert_eq!(node_label("Mira", &npc), "Mira");
+
+    // No (or empty) name — plain key.
+    assert_eq!(node_label("npc-3", &json!({"apparel": "cloak"})), "npc-3");
+    assert_eq!(node_label("npc-4", &json!({"name": "  "})), "npc-4");
+    assert_eq!(node_label("idx", &json!([1, 2])), "idx");
+  }
 
   #[test]
   fn set_path_sets_object_leaves() {

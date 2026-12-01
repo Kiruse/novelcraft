@@ -151,7 +151,9 @@ pub fn StoryGameplay(id: String) -> Element {
         }
       }
 
+      // Content + Sidebar
       div { class: "flex flex-row flex-1 min-h-0 w-full",
+        // Content
         div {
           class: if *select_mode.read() {
             "flex-1 min-w-0 h-full flex flex-col gap-3 p-4 overflow-y-auto"
@@ -210,6 +212,7 @@ pub fn StoryGameplay(id: String) -> Element {
             { turn_content_ui(select_mode) }
           }
         }
+
         // Clickaway backdrop of the mobile drawer (below md only).
         { (*sidebar_open.read()).then(|| rsx! {
             div {
@@ -217,11 +220,8 @@ pub fn StoryGameplay(id: String) -> Element {
               onclick: move |_| sidebar_open.set(false),
             }
         }) }
-        // Story-memory drawer: a full-width overlay anchored to the
-        // gameplay area that slides in from the right below md, a static
-        // flex sidebar on desktop. Stays mounted while closed (translated
-        // off-screen) so its data fetches keep the module states fresh,
-        // exactly like the static sidebar.
+
+        // Sidebar drawer
         div {
           class: "absolute inset-y-0 right-0 z-40 w-full flex flex-col bg-nc-bg shadow-2xl \
                   transition-transform duration-200 ease-out {drawer_translate} \
@@ -545,10 +545,6 @@ fn Sidebar() -> Element {
     });
   });
 
-  let premise = SESSION.read().value()
-    .map(|session| session.exposition.clone())
-    .unwrap_or_default();
-
   // The sidebar only edits on the last page: the gamestate (and thus the
   // rendered module states) reflect ALL turns' tool calls, so older pages
   // don't line up with what an edit would persist.
@@ -581,11 +577,6 @@ fn Sidebar() -> Element {
   rsx! {
     div {
       class: "flex-1 min-h-0 w-full border-nc-border md:border-l p-4 overflow-y-auto flex flex-col gap-3",
-      { (!premise.trim().is_empty()).then(|| rsx! {
-          CollapsibleSection { title: "Premise", default_open: false,
-            Markdown { text: premise.clone(), class: "h-100 overflow-y-auto" }
-          }
-      }) }
       { match prompt_text.read().as_ref() {
           None => rsx! {},
           Some(Err(err)) => rsx! { div { class: "text-nc-dangerfg text-sm", "{err}" } },

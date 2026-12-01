@@ -277,6 +277,14 @@ impl GameStateView {
     module.get(keypath).await
   }
 
+  /// Get this module's entire state parsed into a `serde` deserializable type.
+  pub async fn get_all<D: DeserializeOwned>(&self) -> Result<D, EngineError> {
+    let Some(module) = self.gamestate.get(&self.module) else {
+      return Err(EngineError::not_found(format!("Module {} not found", self.module)));
+    };
+    module.get_all().await.map_err(|err| EngineError::parse(err.to_string()))
+  }
+
   /// Serialize & set a value for the current gameplay module at the given keypath.
   pub async fn set<T: Serialize>(&self, keypath: &[String], value: &T) -> Result<(), EngineError> {
     let Some(module) = self.gamestate.get(&self.module) else {

@@ -353,8 +353,7 @@ fn render_transcript(f: &mut PromptFormatter, turns: &[TurnV2], prev: &str) -> P
             f.write(", ")?;
           }
         }
-        f.newline()?;
-        f.newline()?;
+        f.ensure_nls(2)?;
       }
     }
   }

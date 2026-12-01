@@ -1,7 +1,10 @@
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::sync::Arc;
 
+use itertools::Itertools;
 use kiruklaw_agent_loop::{AgentLoop, AgentMessageChunk, ContextProvider, Conversation, ConversationMessage, OpenAiCompatible};
 use kiruklaw_agent_loop::openai::OpenAiReasoningConfig;
 use log::{info, warn};
@@ -171,6 +174,8 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     Ok(session)
   }
 
+  /// Produces the entire conversation for the agent, including the system
+  /// prompt & context.
   fn conversation(&self, modids: &[String]) -> Result<Conversation, EngineError> {
     let mut conv = Conversation::default();
     conv.push(self.system_prompt_msg(modids)?);
@@ -505,47 +510,51 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     let mut f = PromptFormatter::new();
 
     f.writeline(&self.get_base_config().system_prompt)?;
-    f.newline()?;
 
     let direction = self.session().map(|s| s.creative_direction.clone()).unwrap_or_default();
     if !direction.trim().is_empty() {
-      f.write("# Creative direction")?;
-      f.indented(|f| f.write(&direction))?;
-      f.newline()?;
+      f.titleline(1, "Creative direction")?;
+      f.write(&direction)?;
     }
 
     let exposition = self.session().map(|s| s.exposition.clone()).unwrap_or_default();
     if !exposition.trim().is_empty() {
-      f.write("# Story premise")?;
-      f.indented(|f| f.write(&exposition))?;
-      f.newline()?;
+      f.titleline(1, "Story premise")?;
+      f.write(&exposition)?;
     }
 
     if !modids.is_empty() {
-      f.write("# Gameplay module contexts")?;
+      f.titleline(1, "Gameplay module contexts")?;
       for modid in modids {
         if let Some(module_context) = self.module_context_cache.get(modid)
           && !module_context.trim().is_empty()
         {
-          f.indented(|f| f.write_reindent(module_context))?;
+          f.write_reindent(module_context)?;
         }
       }
-      f.newline()?;
     }
 
     if let Some(profile) = self.profile() {
-      f.write("# Player character profile\n\n")?;
+      f.titleline(1, "Player character profile")?;
       profile.promptify(&mut f)?;
-      f.newline()?;
     }
 
     Ok(ConversationMessage::System { content: f.finish() })
   }
 
-  #[inline(always)]
   fn module_ids(&self) -> Vec<String> {
     let Some(session) = &self.session else { return vec![] };
-    session.modules().cloned().collect()
+    session
+      .modules()
+      .cloned()
+      .sorted_by(|v1, v2| {
+        match v1.deref() {
+          "player" => Ordering::Less,
+          "story" => Ordering::Greater,
+          _ => v1.cmp(v2),
+        }
+      })
+      .collect()
   }
 }
 
