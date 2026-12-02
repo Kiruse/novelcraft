@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use dioxus::prelude::*;
 use novelcraft_engine::game::profile::ProfileV1;
 use novelcraft_engine::game::turns::TurnV2;
+use tw_merge::tw_merge;
 
 use crate::comps::{
   Button, BtnVariant, CollapsibleSection, Field, Loading, Markdown, NavBack, QuillsBox,
@@ -21,10 +22,10 @@ const DRAG_LIMIT: f64 = 160.0;
 /// responses): one centered column at most 600px wide, so background images
 /// stay visible around it.
 const TEXT_CARD: &str =
-  "w-full max-w-[600px] mx-auto p-3 rounded-md border border-black/90 bg-black/70";
+  "w-full max-w-[600px] mx-auto p-2 md:p-3 rounded-md border border-black/90 bg-black/70";
 /// User prompt bubbles get a faint light tint for visual distinction.
 const PROMPT_CARD: &str =
-  "w-full max-w-[600px] mx-auto p-3 rounded-md border border-black/90 bg-white/10";
+  "w-full max-w-[600px] mx-auto p-2 md:p-3 rounded-md border border-black/90 bg-white/10";
 
 #[component]
 pub fn StoryGameplay(id: String) -> Element {
@@ -125,11 +126,11 @@ pub fn StoryGameplay(id: String) -> Element {
 
       // Title bar — mirrors `comps::Screen` (this screen builds its own
       // layout): spacer + title group left, controls right.
-      div { class: "w-full flex flex-row items-center gap-2 px-2 md:px-4 py-1",
+      div { class: "w-full flex flex-row items-center gap-2 px-1 md:px-2 md:px-4 py-1",
         div { class: "hidden md:block md:flex-1", aria_hidden: true }
-        div { class: "flex flex-row md:w-160 md:pl-4 gap-2",
-          NavBack { class: "translate-y-[2px]" }
-          h1 { class: "text-2xl md:text-3xl truncate", { title_text } }
+        div { class: "flex flex-row min-w-0 md:w-160 md:pl-4 gap-1 md:gap-2",
+          NavBack { class: "p-0 pr-1 md:pr-2 translate-y-[2px]" }
+          h1 { class: "min-w-0 text-2xl md:text-3xl truncate", { title_text } }
         }
         div { class: "flex-1 flex flex-row justify-end items-center gap-1 ml-auto md:ml-none",
           button {
@@ -157,9 +158,9 @@ pub fn StoryGameplay(id: String) -> Element {
         // Content
         div {
           class: if *select_mode.read() {
-            "flex-1 min-w-0 h-full flex flex-col gap-3 p-4 overflow-y-auto"
+            "flex-1 min-w-0 h-full flex flex-col gap-3 p-1 md:p-4 overflow-y-auto"
           } else {
-            "flex-1 min-w-0 h-full flex flex-col gap-3 p-4 overflow-y-auto select-none"
+            "flex-1 min-w-0 h-full flex flex-col gap-3 p-1 md:p-4 overflow-y-auto select-none"
           },
           onpointerdown: move |ev: PointerEvent| {
             // While selection mode is active, swiping is disabled so text
@@ -252,11 +253,11 @@ pub fn StoryGameplay(id: String) -> Element {
 
       { status_row_ui() }
 
-      div { class: "w-full flex flex-row items-center gap-2 p-4",
+      div { class: "w-full flex flex-row items-center gap-1 md:gap-2 px-1 md:px-4 md:pb-4 py-1 md:py-2 border-t-1 border-nc-border",
         { avatar_ui(popover_open, editing_profile) }
         div { class: "flex-1 min-w-0",
           textarea {
-            class: INPUT_CLASS,
+            class: tw_merge!(INPUT_CLASS, "border-0 p-0"),
             rows: 2,
             placeholder: "What do you do or say?",
             value: "{input}",
@@ -270,7 +271,7 @@ pub fn StoryGameplay(id: String) -> Element {
           }
         }
         button {
-          class: "flex-none w-11 h-11 flex items-center justify-center \
+          class: "flex-none w-8 h-8 flex items-center justify-center \
             cursor-pointer text-nc-text disabled:opacity-40 disabled:cursor-default",
           disabled: !can_send,
           title: "Send",

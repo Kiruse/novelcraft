@@ -729,11 +729,11 @@ pub fn Screen(props: ScreenProps) -> Element {
   rsx! {
     div { class: "flex flex-col items-center w-full h-full",
       // Title Bar
-      div { class: "w-full flex flex-row items-center gap-2 px-2 md:px-4 py-1",
+      div { class: "w-full flex flex-row items-center gap-1 md:gap-1 px-1 md:px-2 md:px-4 py-1",
         div { class: "hidden md:block md:flex-1", aria_hidden: true }
-        div { class: "flex flex-row md:w-160 md:pl-4 gap-2",
+        div { class: "flex flex-row min-w-0 md:w-160 md:pl-4 gap-2",
           if props.navback {
-            NavBack { class: "translate-y-[2px]" }
+            NavBack { class: "p-0 pr-1 md:pr-2 translate-y-[2px]" }
           }
           h1 { class: "text-2xl md:text-3xl truncate", { props.title } }
         }
@@ -792,15 +792,15 @@ pub fn NavBack(CommonProps { class }: CommonProps) -> Element {
       class: tw_merge!("flex-none p-1 cursor-pointer text-nc-text hover:opacity-70", class),
       onclick: move |_| go_back(route.clone()),
       svg {
-        class: "w-7 h-5",
+        class: "w-6 h-5",
         view_box: "0 0 24 24",
         fill: "none",
         stroke: "currentColor",
         stroke_width: "2",
         stroke_linecap: "round",
         stroke_linejoin: "round",
-        path { d: "M27 12H5" }
-        path { d: "M12 19l-7-7 7-7" }
+        path { d: "M27 12H3" }
+        path { d: "M8 19l-7-7 7-7" }
       }
     }
   }
@@ -1001,7 +1001,7 @@ pub fn UserBox() -> Element {
                     // Placeholder menu item — not wired to any screen yet;
                     // the sync buttons do the actual work.
                     div { class: "flex flex-row items-center justify-between w-full",
-                      div { class: "text-nc-label", "Cloud Sync" }
+                      div { class: "text-nc-label", "Settings Sync" }
                       div { class: "flex flex-row gap-1",
                         CloudSyncButton { upload: false, on_click: pull_settings }
                         CloudSyncButton { upload: true, on_click: push_settings }
