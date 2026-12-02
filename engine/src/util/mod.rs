@@ -1,3 +1,5 @@
+use std::borrow::{Borrow, Cow};
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serializer};
 use tokio::sync::mpsc::Sender;
@@ -36,4 +38,51 @@ pub(crate) fn discard_channel<T: Send + 'static>() -> Sender<T> {
     while rx.recv().await.is_some() {}
   });
   tx
+}
+
+pub trait CowExt<T: ?Sized + ToOwned> {
+  /// Create a new [Cow::Borrowed] that either clones an existing borrow,
+  /// or borrows from an owned value.
+  fn borrowed(&self) -> Cow<'_, T>;
+}
+
+impl<'a, T> CowExt<T> for Cow<'a, T>
+where
+  T: ?Sized + ToOwned<Owned: Borrow<T>>,
+{
+  fn borrowed(&self) -> Cow<'_, T> {
+    match self {
+      Cow::Borrowed(v) => Cow::Borrowed(v),
+      Cow::Owned(v) => Cow::Borrowed(v.borrow()),
+    }
+  }
+}
+
+pub type Keypath<'a> = &'a[Cow<'a, str>];
+
+pub trait IntoKeypath {
+  /// Iterate over this collection's elements as [Cow::Borrowed] items.
+  fn into_keypath(&self) -> Vec<Cow<'_, str>> {
+    self.iter_keypath().collect()
+  }
+
+  /// Iterator over this collection's elements as [Cow::Borrowed] items.
+  fn iter_keypath(&self) -> impl Iterator<Item = Cow<'_, str>>;
+}
+
+impl IntoKeypath for &[String] {
+  fn iter_keypath(&self) -> impl Iterator<Item = Cow<'_, str>> {
+    self.iter().map(|item| Cow::Borrowed(item.borrow()))
+  }
+}
+
+impl IntoKeypath for Vec<String> {
+  fn iter_keypath(&self) -> impl Iterator<Item = Cow<'_, str>> {
+    self.iter().map(|item| Cow::Borrowed(item.borrow()))
+  }
+}
+
+#[inline]
+pub fn collect_owned_keypath<'a>(keypath: impl Iterator<Item = Cow<'a, str>>) -> Vec<String> {
+  keypath.map(|v| v.clone().into_owned()).collect()
 }

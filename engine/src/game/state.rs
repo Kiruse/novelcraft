@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +12,7 @@ use crate::error::EngineError;
 use crate::game::module::GameplayModule;
 use crate::game::profile::ProfileV1;
 use crate::game::turns::TurnV2;
+use crate::util::{IntoKeypath, Keypath};
 
 /// Gamestate snapshot: module ID => module state as a JSON object.
 pub type Snapshot = JsonMap<String, JsonValue>;
@@ -55,14 +57,14 @@ impl GameState {
   }
 
   /// Get a readonly [ModuleState] of the ID'ed module.
-  pub fn get(&self, module: &String) -> Option<&ModuleState> {
-    self.storage.get(module)
+  pub fn get(&self, module: Cow<str>) -> Option<&ModuleState> {
+    self.storage.get(module.as_ref())
   }
 
   /// Mark named module dirty. Errors if no such module exists.
-  pub fn mark_dirty(&self, module: &String) -> Result<(), EngineError> {
-    let Some(module) = self.storage.get(module) else {
-      return Err(EngineError::module_not_found(module));
+  pub fn mark_dirty(&self, module: Cow<str>) -> Result<(), EngineError> {
+    let Some(module) = self.storage.get(module.as_ref()) else {
+      return Err(EngineError::module_not_found(module.as_ref()));
     };
     module.dirty.store(true, Ordering::Release);
     Ok(())
@@ -70,9 +72,9 @@ impl GameState {
 
   /// Mark named module clean & return whether it *was* dirty. Errors if no
   /// such module exists.
-  pub(crate) fn mark_clean(&self, module: &String) -> Result<bool, EngineError> {
-    let Some(module) = self.get(module) else {
-      return Err(EngineError::module_not_found(module));
+  pub(crate) fn mark_clean(&self, module: Cow<str>) -> Result<bool, EngineError> {
+    let Some(module) = self.get(module.clone()) else {
+      return Err(EngineError::module_not_found(module.as_ref()));
     };
     Ok(module.dirty.swap(false, Ordering::AcqRel))
   }
@@ -136,7 +138,7 @@ impl GameState {
           continue;
         }
         let ctx = self.view(module_name.clone());
-        if let Err(err) = ctx.apply_edit(path, value).await {
+        if let Err(err) = ctx.apply_edit(&path.into_keypath(), value).await {
           log::warn!("replay: failed to apply manual edit {keypath:?}: {err}");
         }
       }
@@ -183,16 +185,16 @@ impl ModuleState {
   }
 
   /// Get a value from the given keypath and parse it into a `serde` deserializable type.
-  pub async fn get<D: DeserializeOwned>(&self, keypath: &[String]) -> Option<Result<D, serde_json::Error>> {
+  pub async fn get<D: DeserializeOwned>(&self, keypath: Keypath<'_>) -> Option<Result<D, serde_json::Error>> {
     if keypath.is_empty() {
       return None;
     }
 
     let guard = self.storage.read().await;
-    let mut curr = guard.get(&keypath[0])?;
+    let mut curr = guard.get(keypath[0].as_ref())?;
 
     for keypart in &keypath[1..] {
-      curr = curr.get(keypart)?;
+      curr = curr.get(keypart.as_ref())?;
     }
     Some(serde_json::from_value(curr.clone()))
   }
@@ -210,7 +212,7 @@ impl ModuleState {
   }
 
   /// Remove the value at the given keypath. Missing keys are ignored.
-  pub async fn remove(&self, keypath: &[String]) -> Result<(), EngineError> {
+  pub async fn remove(&self, keypath: Keypath<'_>) -> Result<(), EngineError> {
     if keypath.is_empty() {
       return Err(EngineError::input("empty keypath"));
     }
@@ -218,18 +220,18 @@ impl ModuleState {
     let mut guard = self.storage.write().await;
     let mut curr: &mut JsonMap<String, JsonValue> = &mut guard;
     for (i, keypart) in keypath[..keypath.len() - 1].iter().enumerate() {
-      curr = curr.get_mut(keypart)
+      curr = curr.get_mut(keypart.as_ref())
         .and_then(JsonValue::as_object_mut)
         .ok_or_else(|| EngineError::state(format!("not a JSON object at {}", keypath[..=i].join("."))))?;
     }
-    curr.remove(keypath.last().expect("non-empty keypath"));
+    curr.remove(keypath.last().expect("non-empty keypath").as_ref());
     Ok(())
   }
 
   /// Set a value at the given keypath. Missing keys along the path are
   /// auto-created as JSON objects. Only the module itself is allowed to set
   /// the value, exposed through the [GameStateView] struct.
-  async fn set<T: Serialize>(&self, keypath: &[String], value: &T) -> Result<(), EngineError> {
+  async fn set<T: Serialize>(&self, keypath: Keypath<'_>, value: &T) -> Result<(), EngineError> {
     if keypath.is_empty() {
       return Err(EngineError::input("empty keypath"));
     }
@@ -240,13 +242,13 @@ impl ModuleState {
 
     for (i, keypart) in keypath.iter().enumerate() {
       if i + 1 == keypath.len() {
-        curr.insert(keypart.clone(), value);
+        curr.insert(keypart.clone().into_owned(), value);
         return Ok(());
       }
-      if !curr.get(keypart).is_some_and(|v| v.is_object()) {
-        curr.insert(keypart.clone(), json!({}));
+      if !curr.get(keypart.as_ref()).is_some_and(|v| v.is_object()) {
+        curr.insert(keypart.clone().into_owned(), json!({}));
       }
-      curr = curr.get_mut(keypart)
+      curr = curr.get_mut(keypart.as_ref())
         .and_then(JsonValue::as_object_mut)
         .ok_or_else(|| EngineError::state(format!("not a JSON object at {}", keypath[..=i].join("."))))?;
     }
@@ -272,30 +274,30 @@ pub struct GameStateView {
 
 impl GameStateView {
   /// Get & deserialize a value from the given gameplay module at the given keypath.
-  pub async fn get<D: DeserializeOwned>(&self, module: &String, keypath: &[String]) -> Option<Result<D, serde_json::Error>> {
+  pub async fn get<D: DeserializeOwned>(&self, module: Cow<'_, str>, keypath: Keypath<'_>) -> Option<Result<D, serde_json::Error>> {
     let module = self.gamestate.get(module)?;
     module.get(keypath).await
   }
 
   /// Get this module's entire state parsed into a `serde` deserializable type.
   pub async fn get_all<D: DeserializeOwned>(&self) -> Result<D, EngineError> {
-    let Some(module) = self.gamestate.get(&self.module) else {
+    let Some(module) = self.gamestate.get(self.module.as_str().into()) else {
       return Err(EngineError::not_found(format!("Module {} not found", self.module)));
     };
     module.get_all().await.map_err(|err| EngineError::parse(err.to_string()))
   }
 
   /// Serialize & set a value for the current gameplay module at the given keypath.
-  pub async fn set<T: Serialize>(&self, keypath: &[String], value: &T) -> Result<(), EngineError> {
-    let Some(module) = self.gamestate.get(&self.module) else {
+  pub async fn set<T: Serialize>(&self, keypath: Keypath<'_>, value: &T) -> Result<(), EngineError> {
+    let Some(module) = self.gamestate.get(self.module.as_str().into()) else {
       return Err(EngineError::not_found(format!("Module {} not found", self.module)));
     };
     module.set(keypath, value).await
   }
 
   /// Remove the value at the given keypath within this module's state.
-  pub async fn remove(&self, keypath: &[String]) -> Result<(), EngineError> {
-    let Some(module) = self.gamestate.get(&self.module) else {
+  pub async fn remove(&self, keypath: Keypath<'_>) -> Result<(), EngineError> {
+    let Some(module) = self.gamestate.get(self.module.as_str().into()) else {
       return Err(EngineError::not_found(format!("Module {} not found", self.module)));
     };
     module.remove(keypath).await
@@ -305,11 +307,11 @@ impl GameStateView {
   /// the string `value`, or remove the field when `value` is empty. Decimal
   /// segments index into arrays. Used for manual edits recorded on
   /// [TurnV2::edits] and re-applied by [GameState::replay].
-  pub(crate) async fn apply_edit(&self, keypath: &[String], value: &str) -> Result<(), EngineError> {
+  pub(crate) async fn apply_edit(&self, keypath: Keypath<'_>, value: &str) -> Result<(), EngineError> {
     if keypath.is_empty() {
       return Err(EngineError::input("empty keypath"));
     }
-    let Some(module) = self.gamestate.get(&self.module) else {
+    let Some(module) = self.gamestate.get(self.module.as_str().into()) else {
       return Err(EngineError::not_found(format!("Module {} not found", self.module)));
     };
 
@@ -327,7 +329,7 @@ impl GameStateView {
           }
         }
         JsonValue::Object(map) => {
-          map.remove(last);
+          map.remove(last.as_ref());
         }
         _ => {}
       }
@@ -349,7 +351,7 @@ impl GameStateView {
 /// Walk (and auto-create) containers along a keypath within a JSON value.
 /// Decimal segments index into arrays; missing containers materialize as
 /// empty objects — or empty arrays when the *next* segment is numeric.
-fn descend_edit_path<'a>(cursor: &'a mut JsonValue, keypath: &[String]) -> Result<&'a mut JsonValue, EngineError> {
+fn descend_edit_path<'a>(cursor: &'a mut JsonValue, keypath: Keypath<'_>) -> Result<&'a mut JsonValue, EngineError> {
   let mut cursor = cursor;
   for (i, segment) in keypath.iter().enumerate() {
     let wants_array = keypath.get(i + 1).is_some_and(|next| next.parse::<usize>().is_ok());
@@ -424,7 +426,7 @@ mod tests {
 
   async fn timeline(state: &GameState) -> Option<String> {
     state.view("story".to_string())
-      .get::<String>(&"story".to_string(), &["tasks".to_string()])
+      .get::<String>("story".into(), &["tasks".into()])
       .await
       .transpose()
       .unwrap()
@@ -503,7 +505,7 @@ mod tests {
     // Edits apply AFTER the turn's tool calls.
     assert_eq!(timeline(&state).await.unwrap(), "- [x] find a map");
     let mood = state.view("npcs".to_string())
-      .get::<String>(&"npcs".to_string(), &["Mira".to_string(), "mood".to_string()])
+      .get::<String>("npcs".into(), &["Mira".into(), "mood".into()])
       .await
       .transpose()
       .unwrap();
@@ -519,15 +521,15 @@ mod tests {
     ).unwrap();
     let view = state.view("story".to_string());
 
-    view.apply_edit(&["timeline".to_string()], "first").await.unwrap();
+    view.apply_edit(&["timeline".into()], "first").await.unwrap();
     view.apply_edit(
-      &["chapters".to_string(), "0".to_string(), "title".to_string()],
+      &["chapters".into(), "0".into(), "title".into()],
       "The Road",
     ).await.unwrap();
     // Empty value removes the field.
-    view.apply_edit(&["timeline".to_string()], "").await.unwrap();
+    view.apply_edit(&["timeline".into()], "").await.unwrap();
 
-    let map: JsonMap<String, JsonValue> = state.get(&"story".to_string())
+    let map: JsonMap<String, JsonValue> = state.get("story".into())
       .unwrap()
       .get_all()
       .await

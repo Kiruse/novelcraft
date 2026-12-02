@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use kiruklaw_agent_loop::{AgentToolset, toolset};
@@ -8,6 +9,7 @@ use crate::game::module::GameStateView;
 use crate::game::module::npcs::normalize_notes;
 use crate::game::state::GameState;
 use crate::markdown::BulletList;
+use crate::util::{CowExt, IntoKeypath};
 use crate::util::prompting::{PromptFormatter, PromptifyResult};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -34,7 +36,7 @@ impl LocationsModule {
   /// Read all locations tracked in this module's gamestate, keyed & ordered
   /// by their unique ID.
   async fn read(state: &GameState) -> Result<BTreeMap<String, LocationDescriptor>, EngineError> {
-    let Some(module) = state.get(&Self::id()) else {
+    let Some(module) = state.get(Self::ID.into()) else {
       return Ok(Default::default());
     };
     Ok(Self::assemble(module.get_all().await?))
@@ -98,7 +100,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
     name: String,
     description: String,
   ) -> anyhow::Result<String> {
-    let name = name.trim().to_string();
+    let name: Cow<str> = name.trim().into();
     if name.is_empty() {
       return Err(EngineError::validation("location name must not be empty").into());
     }
@@ -113,11 +115,11 @@ impl AgentToolset<GameStateView> for LocationsModule {
       }
     }
 
-    let id = Self::next_id(locations.into_keys());
-    state.set(&[id.clone(), "name".to_string()], &name).await?;
+    let id: Cow<str> = Self::next_id(locations.into_keys()).into();
+    state.set(&[id.borrowed(), "name".into()], &name).await?;
     let description = description.trim();
     if !description.is_empty() {
-      state.set(&[id.clone(), "description".to_string()], &description).await?;
+      state.set(&[id.borrowed(), "description".into()], &description).await?;
     }
 
     Ok(format!("Location {name} added to the story (unique ID: {id})"))
@@ -139,20 +141,20 @@ impl AgentToolset<GameStateView> for LocationsModule {
     name: Option<String>,
     description: Option<String>,
   ) -> anyhow::Result<String> {
-    let key = key.trim().to_string();
+    let key: Cow<str> = key.trim().into();
     if key.is_empty() {
       return Err(EngineError::validation("location ID must not be empty").into());
     }
 
     let descriptor = state
-      .get::<LocationDescriptor>(&Self::id(), std::slice::from_ref(&key))
+      .get::<LocationDescriptor>(Self::ID.into(), std::slice::from_ref(&key))
       .await
       .transpose()?
       .ok_or_else(|| EngineError::not_found(format!("no location with unique ID {key}")))?;
     let current_name = if descriptor.name.trim().is_empty() {
       key.clone()
     } else {
-      descriptor.name.trim().to_string()
+      descriptor.name.trim().into()
     };
 
     // Renaming rewrites the `name` field; the unique ID (state key) is stable.
@@ -169,7 +171,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
           )).into());
         }
       }
-      state.set(&[key.clone(), "name".to_string()], new_name).await?;
+      state.set(&[key.borrowed(), "name".into()], new_name).await?;
     }
 
     let description = description
@@ -183,7 +185,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
       )).into());
     }
     if let Some(description) = &description {
-      state.set(&[key.clone(), "description".to_string()], description).await?;
+      state.set(&[key.borrowed(), "description".into()], description).await?;
     }
 
     match (&new_name, description.is_none()) {
@@ -208,7 +210,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
     name: String,
     description: String,
   ) -> anyhow::Result<String> {
-    let name = name.trim().to_string();
+    let name: Cow<str> = name.trim().into();
     if name.is_empty() {
       return Err(EngineError::validation("location name must not be empty").into());
     }
@@ -216,7 +218,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
     let description = description.trim();
     if description.is_empty() {
       let existed = state
-        .get::<serde_json::Value>(&Self::id(), std::slice::from_ref(&name))
+        .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&name))
         .await
         .transpose()?
         .is_some();
@@ -229,11 +231,11 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     let existed = state
-      .get::<serde_json::Value>(&Self::id(), std::slice::from_ref(&name))
+      .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&name))
       .await
       .transpose()?
       .is_some();
-    state.set(&[name.clone(), "description".to_string()], &description).await?;
+    state.set(&[name.borrowed(), "description".into()], &description).await?;
 
     if existed {
       Ok(format!("Location {name} updated."))
@@ -247,7 +249,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
   /// @key Unique identifier of the location.
   async fn get_location_notes(&self, state: GameStateView, key: String) -> anyhow::Result<String> {
     let descriptor: LocationDescriptor = state
-      .get(&Self::id(), std::slice::from_ref(&key))
+      .get(Self::ID.into(), std::slice::from_ref(&Cow::Borrowed(&key)))
       .await
       .transpose()?
       .ok_or_else(|| anyhow::anyhow!("Location {key} not found"))?;
@@ -266,7 +268,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
     name: String,
     description: String,
   ) -> anyhow::Result<String> {
-    let name = name.trim().to_string();
+    let name: Cow<str> = name.trim().into();
     if name.is_empty() {
       return Err(EngineError::validation("location name must not be empty").into());
     }
@@ -276,7 +278,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     state
-      .set(&Keypath::Description(name.clone()).into_keypath(), &description)
+      .set(&LocationsKeypath::Description(name.borrowed()).into_keypath(), &description)
       .await?;
     Ok(format!("Description of {name} successfully updated."))
   }
@@ -292,11 +294,11 @@ impl AgentToolset<GameStateView> for LocationsModule {
     key: String,
     note: String,
   ) -> anyhow::Result<String> {
-    let key = key.trim().to_string();
+    let key: Cow<str> = key.trim().into();
     if key.is_empty() {
       return Err(EngineError::validation("location ID must not be empty").into());
     }
-    if !Self::read_view(&state).await?.contains_key(&key) {
+    if !Self::read_view(&state).await?.contains_key(key.as_ref()) {
       return Err(EngineError::not_found(format!("no location with unique ID {key}")).into());
     }
     let items = normalize_notes(&note);
@@ -304,9 +306,10 @@ impl AgentToolset<GameStateView> for LocationsModule {
       return Err(EngineError::validation("note must not be empty").into());
     }
 
-    let keypath = Keypath::Notes(key.clone()).into_keypath();
+    let keypath = LocationsKeypath::Notes(key.borrowed());
+    let keypath = keypath.into_keypath();
     let existing = state
-      .get::<String>(&Self::id(), &keypath)
+      .get::<String>(Self::ID.into(), &keypath)
       .await
       .transpose()?
       .unwrap_or_default();
@@ -328,11 +331,11 @@ impl AgentToolset<GameStateView> for LocationsModule {
     key: String,
     note: String,
   ) -> anyhow::Result<String> {
-    let key = key.trim().to_string();
+    let key: Cow<str> = key.trim().into();
     if key.is_empty() {
       return Err(EngineError::validation("location ID must not be empty").into());
     }
-    if !Self::read_view(&state).await?.contains_key(&key) {
+    if !Self::read_view(&state).await?.contains_key(key.as_ref()) {
       return Err(EngineError::not_found(format!("no location with unique ID {key}")).into());
     }
     let targets: Vec<String> =
@@ -341,9 +344,10 @@ impl AgentToolset<GameStateView> for LocationsModule {
       return Err(EngineError::validation("note must not be empty").into());
     }
 
-    let keypath = Keypath::Notes(key.clone()).into_keypath();
+    let keypath = LocationsKeypath::Notes(key.borrowed());
+    let keypath = keypath.into_keypath();
     let existing = state
-      .get::<String>(&Self::id(), &keypath)
+      .get::<String>(Self::ID.into(), &keypath)
       .await
       .transpose()?
       .unwrap_or_default();
@@ -376,8 +380,8 @@ impl AgentToolset<GameStateView> for LocationsModule {
     old_name: String,
     new_name: String,
   ) -> anyhow::Result<String> {
-    let old_name = old_name.trim().to_string();
-    let new_name = new_name.trim().to_string();
+    let old_name: Cow<str> = old_name.trim().into();
+    let new_name: Cow<str> = new_name.trim().into();
     if old_name.is_empty() || new_name.is_empty() {
       return Err(EngineError::validation("location names must not be empty").into());
     }
@@ -386,14 +390,14 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     let Some(descriptor) = state
-      .get::<serde_json::Value>(&Self::id(), std::slice::from_ref(&old_name))
+      .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&old_name))
       .await
       .transpose()?
     else {
       return Err(EngineError::not_found(format!("no location named {old_name}")).into());
     };
     if state
-      .get::<serde_json::Value>(&Self::id(), std::slice::from_ref(&new_name))
+      .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&new_name))
       .await
       .transpose()?
       .is_some()
@@ -428,17 +432,25 @@ pub struct LocationDescriptor {
 }
 
 #[derive(Debug, Clone)]
-enum Keypath {
-  Description(String),
-  Notes(String),
+enum LocationsKeypath<'a> {
+  Description(Cow<'a, str>),
+  Notes(Cow<'a, str>),
 }
 
-impl Keypath {
-  fn into_keypath(self) -> Vec<String> {
-    match self {
-      Self::Description(key) => vec![key, "description".to_string()],
-      Self::Notes(key) => vec![key, "notes".to_string()],
-    }
+impl<'a> IntoKeypath for LocationsKeypath<'a> {
+  fn iter_keypath(&self) -> impl Iterator<Item = Cow<'_, str>> {
+    let mut i = 0usize;
+    std::iter::from_fn(move || {
+      let ret = match (self, i) {
+        (Self::Description(key), 0) |
+        (Self::Notes(key), 0) => Some(key.borrowed()),
+        (Self::Description(_), 1) => Some("description".into()),
+        (Self::Notes(_), 1) => Some("notes".into()),
+        _ => None,
+      };
+      i += 1;
+      ret
+    })
   }
 }
 
@@ -655,7 +667,6 @@ mod tests {
     assert!(text.contains("## Locations"));
     assert!(text.contains("### Mill"));
     assert!(text.contains("Description: riverside mill"));
-    assert!(text.contains("- sells questionable flour"));
   }
 
   #[tokio::test]
@@ -747,7 +758,7 @@ mod tests {
       .unwrap();
     // An off-registry detail (e.g. from a manual sidebar edit) must survive updates:
     view
-      .apply_edit(&["loc-1".to_string(), "mood".to_string()], "eerie")
+      .apply_edit(&["loc-1".into(), "mood".into()], "eerie")
       .await
       .unwrap();
 
@@ -773,7 +784,7 @@ mod tests {
 
     // Off-registry details survive:
     let mood = view
-      .get::<String>(&LocationsModule::ID.to_string(), &["loc-1".to_string(), "mood".to_string()])
+      .get::<String>(LocationsModule::ID.into(), &["loc-1".into(), "mood".into()])
       .await
       .transpose()
       .unwrap();

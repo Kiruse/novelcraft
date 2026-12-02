@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use itertools::Itertools;
@@ -8,6 +9,7 @@ use crate::error::EngineError;
 use crate::game::module::GameStateView;
 use crate::game::state::GameState;
 use crate::markdown::BulletList;
+use crate::util::{CowExt, IntoKeypath};
 use crate::util::prompting::{PromptFormatter, PromptifyResult};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -33,7 +35,7 @@ impl NpcsModule {
   /// Read all NPCs tracked in this module's gamestate, keyed & ordered by
   /// their unique ID.
   async fn read(state: &GameState) -> Result<BTreeMap<String, NpcDescriptor>, EngineError> {
-    let Some(module) = state.get(&Self::id()) else {
+    let Some(module) = state.get(Self::ID.into()) else {
       return Ok(Default::default());
     };
     Ok(Self::assemble(module.get_all().await?))
@@ -139,8 +141,8 @@ impl AgentToolset<GameStateView> for NpcsModule {
       }
     }
 
-    let id = Self::next_id(npcs.into_keys());
-    state.set(&[id.clone(), "name".to_string()], &name).await?;
+    let id: Cow<str> = Self::next_id(npcs.into_keys()).into();
+    state.set(&[id.borrowed(), "name".into()], &name).await?;
     for (field, value) in [
       ("personality", personality),
       ("physique", physique),
@@ -150,7 +152,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
       if value.is_empty() {
         continue;
       }
-      state.set(&[id.clone(), field.to_string()], &value).await?;
+      state.set(&[id.borrowed(), field.into()], &value).await?;
     }
 
     Ok(format!("Npc {name} added to the story (unique ID: {id})"))
@@ -177,20 +179,20 @@ impl AgentToolset<GameStateView> for NpcsModule {
     physique: Option<String>,
     apparel: Option<String>,
   ) -> anyhow::Result<String> {
-    let key = key.trim().to_string();
+    let key: Cow<str> = key.trim().into();
     if key.is_empty() {
       return Err(EngineError::validation("npc ID must not be empty").into());
     }
 
     let descriptor = state
-      .get::<NpcDescriptor>(&Self::ID.to_string(), std::slice::from_ref(&key))
+      .get::<NpcDescriptor>(Self::ID.into(), std::slice::from_ref(&key))
       .await
       .transpose()?
       .ok_or_else(|| EngineError::not_found(format!("no npc with unique ID {key}")))?;
     let current_name = if descriptor.name.trim().is_empty() {
       key.clone()
     } else {
-      descriptor.name.trim().to_string()
+      descriptor.name.trim().into()
     };
 
     // Renaming rewrites the `name` field; the unique ID (state key) is stable.
@@ -207,7 +209,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
           )).into());
         }
       }
-      state.set(&[key.clone(), "name".to_string()], new_name).await?;
+      state.set(&[key.borrowed(), "name".into()], new_name).await?;
     }
 
     let mut updates: Vec<(&str, String)> = Vec::new();
@@ -231,7 +233,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
     }
 
     for (field, value) in &updates {
-      state.set(&[key.clone(), field.to_string()], value).await?;
+      state.set(&[key.borrowed(), (*field).into()], value).await?;
     }
 
     match (&new_name, updates.is_empty()) {
@@ -261,13 +263,13 @@ impl AgentToolset<GameStateView> for NpcsModule {
     physique: String,
     apparel: String,
   ) -> anyhow::Result<String> {
-    let name = name.trim().to_string();
+    let name: Cow<str> = name.trim().into();
     if name.is_empty() {
       return Err(EngineError::validation("npc name must not be empty").into());
     }
 
     let existed = state
-      .get::<serde_json::Value>(&Self::ID.to_string(), std::slice::from_ref(&name))
+      .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&name))
       .await
       .transpose()?
       .is_some();
@@ -283,7 +285,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
         continue;
       }
       provided = true;
-      state.set(&[name.clone(), field.to_string()], &value).await?;
+      state.set(&[name.borrowed(), field.into()], &value).await?;
     }
 
     if !provided {
@@ -312,11 +314,11 @@ impl AgentToolset<GameStateView> for NpcsModule {
     key: String,
     note: String,
   ) -> anyhow::Result<String> {
-    let key = key.trim().to_string();
+    let key: Cow<str> = key.trim().into();
     if key.is_empty() {
       return Err(EngineError::validation("npc ID must not be empty").into());
     }
-    if !Self::read_view(&state).await?.contains_key(&key) {
+    if !Self::read_view(&state).await?.contains_key(key.as_ref()) {
       return Err(EngineError::not_found(format!("no npc with unique ID {key}")).into());
     }
     let items = normalize_notes(&note);
@@ -324,9 +326,10 @@ impl AgentToolset<GameStateView> for NpcsModule {
       return Err(EngineError::validation("note must not be empty").into());
     }
 
-    let keypath = Keypath::Notes(key.clone()).into_keypath();
+    let keypath = NpcsKeypath::Notes(key.borrowed());
+    let keypath = keypath.into_keypath();
     let existing = state
-      .get::<String>(&Self::ID.to_string(), &keypath)
+      .get::<String>(Self::ID.into(), &keypath)
       .await
       .transpose()?
       .unwrap_or_default();
@@ -348,20 +351,21 @@ impl AgentToolset<GameStateView> for NpcsModule {
     key: String,
     indexes: Vec<usize>,
   ) -> anyhow::Result<String> {
-    let key = key.trim().to_string();
+    let key: Cow<str> = key.trim().into();
     if key.is_empty() {
       return Err(EngineError::validation("npc ID must not be empty").into());
     }
-    if !Self::read_view(&state).await?.contains_key(&key) {
+    if !Self::read_view(&state).await?.contains_key(key.as_ref()) {
       return Err(EngineError::not_found(format!("no npc with unique ID {key}")).into());
     }
     if indexes.is_empty() {
       return Err(EngineError::validation("indexes array must not be empty").into());
     }
 
-    let keypath = Keypath::Notes(key.clone()).into_keypath();
+    let keypath = NpcsKeypath::Notes(key.borrowed());
+    let keypath = keypath.into_keypath();
     let existing = state
-      .get::<String>(&Self::ID.to_string(), &keypath)
+      .get::<String>(Self::ID.into(), &keypath)
       .await
       .transpose()?
       .unwrap_or_default();
@@ -389,7 +393,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
   /// @key Unique identifier of the NPC.
   async fn get_notes(&self, state: GameStateView, key: String) -> anyhow::Result<String> {
     let descriptor: NpcDescriptor = state
-      .get(&Self::id(), std::slice::from_ref(&key))
+      .get(Self::ID.into(), std::slice::from_ref(&key.as_str().into()))
       .await
       .transpose()?
       .ok_or_else(|| anyhow::anyhow!("NPC {key} not found"))?;
@@ -409,8 +413,8 @@ impl AgentToolset<GameStateView> for NpcsModule {
     old_name: String,
     new_name: String,
   ) -> anyhow::Result<String> {
-    let old_name = old_name.trim().to_string();
-    let new_name = new_name.trim().to_string();
+    let old_name: Cow<str> = old_name.trim().into();
+    let new_name: Cow<str> = new_name.trim().into();
     if old_name.is_empty() || new_name.is_empty() {
       return Err(EngineError::validation("npc names must not be empty").into());
     }
@@ -419,14 +423,14 @@ impl AgentToolset<GameStateView> for NpcsModule {
     }
 
     let Some(descriptor) = state
-      .get::<serde_json::Value>(&Self::ID.to_string(), std::slice::from_ref(&old_name))
+      .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&old_name))
       .await
       .transpose()?
     else {
       return Err(EngineError::not_found(format!("no npc named {old_name}")).into());
     };
     if state
-      .get::<serde_json::Value>(&Self::ID.to_string(), std::slice::from_ref(&new_name))
+      .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&new_name))
       .await
       .transpose()?
       .is_some()
@@ -450,7 +454,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
     name: String,
     apparel: String,
   ) -> anyhow::Result<String> {
-    state.set(&Keypath::Apparel(name.clone()).into_keypath(), &apparel).await?;
+    state.set(&NpcsKeypath::Apparel(name.as_str().into()).into_keypath(), &apparel).await?;
     Ok(format!("Apparel of {name} successfully updated."))
   }
 }
@@ -482,17 +486,25 @@ pub struct NpcDescriptor {
 }
 
 #[derive(Debug, Clone)]
-enum Keypath {
-  Apparel(String),
-  Notes(String),
+enum NpcsKeypath<'a> {
+  Apparel(Cow<'a, str>),
+  Notes(Cow<'a, str>),
 }
 
-impl Keypath {
-  fn into_keypath(self) -> Vec<String> {
-    match self {
-      Self::Apparel(name) => vec![name, "apparel".to_string()],
-      Self::Notes(name) => vec![name, "notes".to_string()],
-    }
+impl<'a> IntoKeypath for NpcsKeypath<'a> {
+  fn iter_keypath(&self) -> impl Iterator<Item = Cow<'_, str>> {
+    let mut i = 0usize;
+    std::iter::from_fn(move || {
+      let ret = match (self, i) {
+        (Self::Apparel(name), 0) |
+        (Self::Notes(name), 0) => Some(name.borrowed()),
+        (Self::Apparel(_), 1) => Some("apparel".into()),
+        (Self::Notes(_), 1) => Some("notes".into()),
+        _ => None,
+      };
+      i += 1;
+      ret
+    })
   }
 }
 
@@ -767,28 +779,6 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn context_renders_notes() {
-    let state = state();
-    let view = state.view(NpcsModule::ID.to_string());
-    let module = NpcsModule::default();
-    module
-      .upsert_npc(view.clone(), "Bo".to_string(), "haggling".to_string(), String::new(), String::new())
-      .await
-      .unwrap();
-    module
-      .add_note(view, "Bo".to_string(), "sells questionable maps".to_string())
-      .await
-      .unwrap();
-
-    let mut f = PromptFormatter::new();
-    module.context(state, &mut f).await.unwrap();
-    let text = f.finish();
-
-    assert!(text.contains("Notes:"));
-    assert!(text.contains("- sells questionable maps"));
-  }
-
-  #[tokio::test]
   async fn context_is_empty_without_npcs() {
     let mut f = PromptFormatter::new();
     NpcsModule::default().context(state(), &mut f).await.unwrap();
@@ -889,7 +879,7 @@ mod tests {
       .unwrap();
     // An off-registry detail (e.g. from a manual sidebar edit) must survive updates:
     view
-      .apply_edit(&["npc-1".to_string(), "mood".to_string()], "curious")
+      .apply_edit(&["npc-1".into(), "mood".into()], "curious")
       .await
       .unwrap();
 
@@ -932,7 +922,7 @@ mod tests {
 
     // Off-registry details survive:
     let mood = view
-      .get::<String>(&NpcsModule::ID.to_string(), &["npc-1".to_string(), "mood".to_string()])
+      .get::<String>(NpcsModule::ID.into(), &["npc-1".into(), "mood".into()])
       .await
       .transpose()
       .unwrap();

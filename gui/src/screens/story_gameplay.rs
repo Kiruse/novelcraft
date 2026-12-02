@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use dioxus::prelude::*;
@@ -577,15 +578,6 @@ fn Sidebar() -> Element {
   rsx! {
     div {
       class: "flex-1 min-h-0 w-full border-nc-border md:border-l p-4 overflow-y-auto flex flex-col gap-3",
-      { match prompt_text.read().as_ref() {
-          None => rsx! {},
-          Some(Err(err)) => rsx! { div { class: "text-nc-dangerfg text-sm", "{err}" } },
-          Some(Ok(text)) => rsx! {
-            CollapsibleSection { title: "Effective Prompt", default_open: false,
-              div { class: "h-100 overflow-y-auto whitespace-pre-wrap text-sm", { text.clone() } }
-            }
-          },
-      } }
       for id in session_module_ids() {
         {
           let ctx = module_context(&id);
@@ -615,7 +607,11 @@ fn Sidebar() -> Element {
                     let mut keypath = vec![commit_id.clone()];
                     keypath.extend(path);
                     spawn(async move {
-                      let _ = engine::edit_module_state_async(keypath, value).await;
+                      let keypath: Vec<Cow<str>> = keypath
+                        .iter()
+                        .map(|k| k.as_str().into())
+                        .collect();
+                      let _ = engine::edit_module_state_async(&keypath, value).await;
                     });
                   });
                   rsx! {
@@ -628,35 +624,46 @@ fn Sidebar() -> Element {
           }
         }
       }
-      CollapsibleSection { title: "Reasoning", default_open: false,
-        div { class: "h-100 overflow-y-auto text-sm whitespace-pre-wrap break-words",
-          { let reasoning = REASONING.read().clone();
-            if reasoning.trim().is_empty() {
-              "Agent used no reasoning.".to_string()
-            } else {
-              reasoning
-            } }
+      CollapsibleSection { title: "Advanced", default_open: false,
+        { match prompt_text.read().as_ref() {
+            None => rsx! {},
+            Some(Err(err)) => rsx! { div { class: "text-nc-dangerfg text-sm", "{err}" } },
+            Some(Ok(text)) => rsx! {
+              CollapsibleSection { title: "Effective Prompt", default_open: false,
+                div { class: "h-100 overflow-y-auto whitespace-pre-wrap text-sm", { text.clone() } }
+              }
+            },
+        } }
+        CollapsibleSection { title: "Reasoning", default_open: false,
+          div { class: "h-100 overflow-y-auto text-sm whitespace-pre-wrap break-words",
+            { let reasoning = REASONING.read().clone();
+              if reasoning.trim().is_empty() {
+                "Agent used no reasoning.".to_string()
+              } else {
+                reasoning
+              } }
+          }
         }
-      }
-      CollapsibleSection { title: "Tool Calls", default_open: true,
-        div { class: "flex flex-col gap-2 text-sm",
-          { if tool_calls.is_empty() {
-              rsx! { div { class: "text-nc-label", "None." } }
-            } else {
-              rsx! {
-                for (idx, (name, args, result)) in tool_calls.into_iter().enumerate() {
-                  div {
-                    key: "{idx}",
-                    class: "flex flex-col gap-0.5",
-                    div { class: "text-nc-label break-words", { name } }
-                    div { class: "text-xs text-nc-text/60 break-all", { args } }
-                    { result.map(|result| rsx! {
-                        div { class: "text-xs text-nc-text/80 break-words", { result } }
-                    }) }
+        CollapsibleSection { title: "Tool Calls", default_open: true,
+          div { class: "flex flex-col gap-2 text-sm",
+            { if tool_calls.is_empty() {
+                rsx! { div { class: "text-nc-label", "None." } }
+              } else {
+                rsx! {
+                  for (idx, (name, args, result)) in tool_calls.into_iter().enumerate() {
+                    div {
+                      key: "{idx}",
+                      class: "flex flex-col gap-0.5",
+                      div { class: "text-nc-label break-words", { name } }
+                      div { class: "text-xs text-nc-text/60 break-all", { args } }
+                      { result.map(|result| rsx! {
+                          div { class: "text-xs text-nc-text/80 break-words", { result } }
+                      }) }
+                    }
                   }
                 }
-              }
-            } }
+              } }
+          }
         }
       }
       { context_ui() }

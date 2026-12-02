@@ -19,6 +19,7 @@ use crate::game::profile::ProfileV1;
 use crate::game::session::SessionV2;
 use crate::game::state::{GameState, GameStateView};
 use crate::game::turns::{TurnUsage, TurnV2};
+use crate::util::{CowExt, IntoKeypath, Keypath};
 use crate::util::prompting::{PromptFormatter, Promptify};
 
 /// Per-turn system message injected immediately before the latest user
@@ -176,7 +177,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
 
   /// Produces the entire conversation for the agent, including the system
   /// prompt & context.
-  fn conversation(&self, modids: &[String]) -> Result<Conversation, EngineError> {
+  fn conversation(&self, modids: &[Cow<'_, str>]) -> Result<Conversation, EngineError> {
     let mut conv = Conversation::default();
     conv.push(self.system_prompt_msg(modids)?);
     conv.extend(self.session()?.conversation());
@@ -240,7 +241,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
 
   /// Read the active session's raw state for the given gameplay module.
   pub async fn module_state(&self, modid: &str) -> Result<serde_json::Value, EngineError> {
-    let Some(module) = self.session()?.gamestate.get(&modid.to_string()) else {
+    let Some(module) = self.session()?.gamestate.get(modid.into()) else {
       return Err(EngineError::module_not_found(modid));
     };
     Ok(module.get_all().await?)
@@ -257,18 +258,18 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
   /// replay reproduces it. The GUI only permits edits on the last page.
   pub async fn edit_module_state(
     &mut self,
-    keypath: Vec<String>,
+    keypath: Keypath<'_>,
     value: String,
   ) -> Result<(), EngineError> {
     if keypath.is_empty() {
       return Err(EngineError::input("empty keypath"));
     }
-    let view = self.gamestate()?.view(keypath[0].clone());
+    let view = self.gamestate()?.view(keypath[0].clone().into_owned());
     view.apply_edit(&keypath[1..], &value).await?;
 
     self.session_mut()?.update_turn(|mut turn| {
       turn.edits.retain(|(path, _)| path != &keypath);
-      turn.edits.push((keypath.clone(), value.clone()));
+      turn.edits.push((keypath.iter().map(|k| k.clone().into_owned()).collect(), value.clone()));
       Ok(turn)
     }).await
   }
@@ -282,7 +283,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
       return Err(EngineError::input("module state must be a JSON object"));
     };
     let session = self.session_mut()?;
-    let Some(module) = session.gamestate.get(&modid.to_string()) else {
+    let Some(module) = session.gamestate.get(modid.into()) else {
       return Err(EngineError::module_not_found(modid));
     };
     module.replace(storage).await;
@@ -295,6 +296,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
   /// history.
   pub async fn effective_prompt(&mut self) -> Result<String, EngineError> {
     let modids = self.module_ids();
+    let modids = modids.into_keypath();
     self.refresh_module_context_cache(&modids).await?;
 
     let mut msgs = self.conversation(&modids)?.as_openai_msgs();
@@ -353,6 +355,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     sender: Sender<AgentMessageChunk>,
   ) -> Result<(), EngineError> {
     let modids = self.module_ids();
+    let modids = modids.into_keypath();
 
     self.refresh_module_context_cache(&modids).await?;
 
@@ -396,6 +399,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     sender: Sender<AgentMessageChunk>,
   ) -> Result<(), EngineError> {
     let modids = self.module_ids();
+    let modids = modids.into_keypath();
 
     self.refresh_module_context_cache(&modids).await?;
 
@@ -535,21 +539,21 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     session.summarize_closed_chapters(&model).await;
   }
 
-  async fn refresh_module_context_cache(&mut self, modids: &[String]) -> Result<(), EngineError> {
+  async fn refresh_module_context_cache(&mut self, modids: &[Cow<'_, str>]) -> Result<(), EngineError> {
     let gamestate = self.gamestate()?;
     for modid in modids {
-      let dirty = gamestate.mark_clean(modid)? ||
-        !self.module_context_cache.contains_key(modid);
-      if let Some(module) = self.session()?.module(modid) && dirty {
+      let dirty = gamestate.mark_clean(modid.borrowed())? ||
+        !self.module_context_cache.contains_key(modid.as_ref());
+      if let Some(module) = self.session()?.module(modid.borrowed()) && dirty {
         let mut f2 = PromptFormatter::new();
         module.context(gamestate.clone(), &mut f2).await?;
-        self.module_context_cache.insert(modid.clone(), f2.finish());
+        self.module_context_cache.insert(modid.clone().into_owned(), f2.finish());
       }
     }
     Ok(())
   }
 
-  fn system_prompt_msg(&self, modids: &[String]) -> Result<ConversationMessage, EngineError> {
+  fn system_prompt_msg(&self, modids: &[Cow<'_, str>]) -> Result<ConversationMessage, EngineError> {
     let mut f = PromptFormatter::new();
 
     f.writeline(&self.get_base_config().system_prompt)?;
@@ -569,7 +573,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     if !modids.is_empty() {
       f.titleline(1, "Gameplay module contexts")?;
       for modid in modids {
-        if let Some(module_context) = self.module_context_cache.get(modid)
+        if let Some(module_context) = self.module_context_cache.get(modid.as_ref())
           && !module_context.trim().is_empty()
         {
           f.write_reindent(module_context)?;

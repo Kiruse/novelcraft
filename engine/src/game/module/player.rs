@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::EngineError;
 use crate::game::module::{GameStateView, GameplayModuleInitContext};
 use crate::game::state::{GameState, ModuleState};
-use crate::util::discard_channel;
+use crate::util::{IntoKeypath, discard_channel};
 use crate::util::prompting::{PromptFormatter, Promptify, PromptifyResult};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -33,7 +33,7 @@ impl PlayerModule {
         discard_channel(),
       ).await?;
       let ConversationMessage::Assistant { content, .. } = msg else { unreachable!() };
-      ctx.state.set(&Keypath::Apparel.to_keypath(), &content.trim()).await?;
+      ctx.state.set(&PlayerKeypath::Apparel.into_keypath(), &content.trim()).await?;
     }
     Ok(())
   }
@@ -42,8 +42,8 @@ impl PlayerModule {
   /// manages at runtime. The player profile itself is rendered by the
   /// engine-level system message — never by a module.
   pub async fn context(&self, state: GameState, f: &mut PromptFormatter) -> PromptifyResult {
-    let module = state.get(&Self::id()).expect("Missing player module state");
-    let apparel = Self::get_opt_field(module, Keypath::Apparel)
+    let module = state.get(Self::ID.into()).expect("Missing player module state");
+    let apparel = Self::get_opt_field(module, PlayerKeypath::Apparel)
       .await
       .unwrap_or_default();
     if !apparel.trim().is_empty() {
@@ -55,8 +55,8 @@ impl PlayerModule {
   }
 
   #[inline(always)]
-  async fn get_opt_field(state: &ModuleState, keypath: Keypath) -> Option<String> {
-    state.get(&keypath.to_keypath()).await.transpose().unwrap_or_default()
+  async fn get_opt_field(state: &ModuleState, keypath: PlayerKeypath) -> Option<String> {
+    state.get(&keypath.into_keypath()).await.transpose().unwrap_or_default()
   }
 }
 
@@ -70,14 +70,14 @@ impl From<PlayerModule> for super::GameplayModule {
 impl AgentToolset<GameStateView> for PlayerModule {}
 
 #[derive(Debug, Clone)]
-enum Keypath {
+enum PlayerKeypath {
   Apparel,
 }
 
-impl Keypath {
-  fn to_keypath(&self) -> Vec<String> {
+impl IntoKeypath for PlayerKeypath {
+  fn iter_keypath(&self) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
     match self {
-      Self::Apparel => vec!["apparel".to_string()],
+      Self::Apparel => std::iter::once("apparel".into()),
     }
   }
 }
@@ -96,7 +96,7 @@ mod tests {
     let state = state();
     state
       .view(PlayerModule::ID.to_string())
-      .set(&Keypath::Apparel.to_keypath(), &"iron helmet, wool cloak")
+      .set(&PlayerKeypath::Apparel.into_keypath(), &"iron helmet, wool cloak")
       .await
       .unwrap();
 

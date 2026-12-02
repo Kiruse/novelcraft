@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,13 +13,13 @@ use uuid::Uuid;
 
 use crate::error::EngineError;
 use crate::game::module::GameplayModule;
-use crate::game::module::story::{CHAPTER_SUMMARY_PERSONA, ChapterV2, Keypath as StoryKeypath, SUMMARIZER_PERSONA, StoryModule};
+use crate::game::module::story::{CHAPTER_SUMMARY_PERSONA, ChapterV2, StoryKeypath as StoryKeypath, SUMMARIZER_PERSONA, StoryModule};
 use crate::game::profile::ProfileV1;
 use crate::game::state::GameState;
 use crate::game::state::Snapshot;
 use crate::game::turns::TurnV2;
 use crate::util::fs::{deserialize, serialize};
-use crate::util::{deserialize_timestamp, discard_channel, serialize_timestamp};
+use crate::util::{IntoKeypath, deserialize_timestamp, discard_channel, collect_owned_keypath, serialize_timestamp};
 use crate::util::prompting::{PromptFormatter, PromptifyResult};
 
 /// The complete persisted state of a session, stored as a single file
@@ -205,8 +206,8 @@ impl SessionV2 {
   }
 
   /// Get a module by its ID, if any
-  pub fn module(&self, module: &String) -> Option<&GameplayModule> {
-    self.modules.get(module)
+  pub fn module(&self, module: Cow<'_, str>) -> Option<&GameplayModule> {
+    self.modules.get(module.as_ref())
   }
 
   /// Push a new turn to the end of the session's history.
@@ -383,7 +384,8 @@ impl SessionV2 {
     let view = self.gamestate.view(StoryModule::ID.to_string());
     let mut recorded = Vec::with_capacity(summaries.len());
     for (index, summary) in summaries {
-      let path = StoryKeypath::ChapterSummary(index).into_keypath();
+      let path = StoryKeypath::ChapterSummary(index);
+      let path = path.into_keypath();
       match view.apply_edit(&path, &summary).await {
         Ok(()) => recorded.push((index, summary)),
         Err(err) => warn!("Failed to store chapter {} summary: {err}", index + 1),
@@ -395,8 +397,11 @@ impl SessionV2 {
 
     if let Err(err) = self.update_turn(|mut turn| {
       for (index, summary) in &recorded {
-        let mut edit_path = vec![StoryModule::ID.to_string()];
-        edit_path.extend(StoryKeypath::ChapterSummary(*index).into_keypath());
+        let edit_path = StoryKeypath::ChapterSummary(*index);
+        let edit_path = collect_owned_keypath(
+          std::iter::once(StoryModule::ID.into())
+          .chain(edit_path.iter_keypath())
+        );
         turn.edits.retain(|(p, _)| p != &edit_path);
         turn.edits.push((edit_path, summary.clone()));
       }
@@ -487,7 +492,7 @@ mod tests {
   fn fresh_session_seeds_module_state() {
     let session = SessionV2::default();
     for modid in session.modules.keys() {
-      assert!(session.gamestate.get(modid).is_some(), "module {modid} not seeded");
+      assert!(session.gamestate.get(modid.into()).is_some(), "module {modid} not seeded");
     }
     assert_eq!(session.turn_count(), 0);
     assert_eq!(session.total_turns, 0);
@@ -634,7 +639,7 @@ mod tests {
     let view = session.gamestate.view("story".to_string());
     let mut chapters = StoryModule::read(&session.gamestate).await.unwrap().chapters;
     chapters[0].summary = "done".to_string();
-    view.set(&["chapters".to_string()], &chapters).await.unwrap();
+    view.set(&["chapters".into()], &chapters).await.unwrap();
     let pending = session.pending_chapter_summaries().await.unwrap();
     assert_eq!(pending.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![1, 2]);
   }
@@ -648,7 +653,7 @@ mod tests {
       notes: "- e\n".to_string(),
       ..Default::default()
     }).collect();
-    view.set(&["chapters".to_string()], &chapters).await.unwrap();
+    view.set(&["chapters".into()], &chapters).await.unwrap();
 
     let pending = session.pending_chapter_summaries().await.unwrap();
     assert_eq!(pending.len(), SessionV2::MAX_CHAPTER_SUMMARIES_PER_RUN);
@@ -714,7 +719,7 @@ mod tests {
   /// Dispatch a story-module tool call through the public module handler,
   /// as the agent loop and replay would.
   async fn story_tool(session: &SessionV2, tool: &str, args: &str) {
-    let module = session.module(&"story".to_string()).unwrap().clone();
+    let module = session.module("story".into()).unwrap().clone();
     let ctx = session.gamestate.view("story".to_string());
     let response = module.handle(ctx, tool, args.to_string()).await;
     assert!(!response.starts_with("Error:"), "tool {tool} failed: {response}");
