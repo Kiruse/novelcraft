@@ -108,6 +108,15 @@ pub fn session_turn_count() -> Option<usize> {
   SESSION.read().value().map(|session| session.turn_count())
 }
 
+/// Number of turns of the active session's story timeline that were
+/// compressed away into the rolling summary — the offset between
+/// window-relative turn indices and absolute page numbers (0 without an
+/// active session).
+#[inline]
+pub fn session_turn_offset() -> u64 {
+  SESSION.read().value().map(|session| session.turn_offset()).unwrap_or(0)
+}
+
 /// Fetch the service metadata (`GET /meta` — the default system prompt
 /// and its version) and publish it to the META query. Fire-and-forget,
 /// best-effort: a failure keeps any previous value (stale) and the Home
@@ -452,7 +461,6 @@ pub fn regenerate() {
     ..Default::default()
   });
 
-  let turn_index = count - 1;
   spawn(async move {
     let engine = engine();
     let (tx, rx) = tokio::sync::mpsc::channel::<AgentMessageChunk>(100);
@@ -477,7 +485,7 @@ pub fn regenerate() {
     }
 
     refresh_session_async().await;
-    load_turn(turn_index);
+    jump_to_end();
   });
 }
 
@@ -507,7 +515,6 @@ pub fn prompt(content: String, from_turn: Option<usize>) {
     ..Default::default()
   });
 
-    let turn_index = *TURN_INDEX.read();
     spawn(async move {
       let engine = engine();
       let (tx, rx) = tokio::sync::mpsc::channel::<AgentMessageChunk>(100);
@@ -535,9 +542,7 @@ pub fn prompt(content: String, from_turn: Option<usize>) {
       }
 
       refresh_session_async().await;
-      // The fresh response always sits one page after the prompt's origin
-      // (both for plain pushes and for forks).
-      load_turn(turn_index as usize + 1);
+      jump_to_end();
     });
 }
 

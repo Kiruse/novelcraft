@@ -15,10 +15,8 @@ pub const SUMMARIZER_PERSONA: &str = r#"
 You maintain the long-term memory of an interactive fiction session. You will
 be given the current memory summary followed by a transcript of recent turns.
 Merge the transcript into the summary: keep it a concise, factual narrative of
-everything important that happened so far - characters met, key events,
-promises made, unresolved threads, and the current situation. Preserve names
-and details exactly. Omit filler and small talk. Output only the updated
-summary.
+the most important recent events, characters, promises, etc. Keep it to a max
+of 3 paragraphs.
 "#;
 
 /// Persona of the one-shot summarizer model that writes a chapter's summary
@@ -36,22 +34,14 @@ invent events that are not in the record. Output only the summary text.
 pub struct StoryModule {}
 
 impl StoryModule {
-  /// Overwrite the rolling story summary. Engine-internal; agents manage
-  /// chapters via tools instead.
-  pub(crate) async fn write_summary(state: &GameState, summary: String) -> Result<(), EngineError> {
-    state.view(Self::id())
-      .set(&StoryKeypath::Summary.into_keypath(), &summary)
-      .await
-  }
-
   /// Read the long-term story state. Missing keys default to empty.
   pub async fn read(state: &GameState) -> Result<StoryState, EngineError> {
     let Some(module) = state.get(Self::ID.into()) else {
       return Ok(Default::default());
     };
-    let summary = module.get::<String>(&StoryKeypath::Summary.into_keypath()).await.transpose()?.unwrap_or_default();
+    let summary = module.get::<String>(&StoryKeypath::SummaryDeprecated.into_keypath()).await.transpose()?.unwrap_or_default();
     let chapters = module.get::<Vec<ChapterV2>>(&StoryKeypath::Chapters.into_keypath()).await.transpose()?.unwrap_or_default();
-    Ok(StoryState { summary, chapters })
+    Ok(StoryState { summary_deprecated: summary, chapters })
   }
 
   /// Read the chapters, bootstrapping an empty stub for missing or empty
@@ -129,9 +119,9 @@ impl StoryModule {
       f.writeline(&tasks)?;
     }
 
-    if !story.summary.trim().is_empty() {
+    if !story.summary_deprecated.trim().is_empty() {
       f.titleline(2, "Rolling summary")?;
-      f.writeline(&story.summary)?;
+      f.writeline(&story.summary_deprecated)?;
     }
 
     if !story.chapters.is_empty() {
@@ -348,7 +338,8 @@ impl From<StoryModule> for super::GameplayModule {
 /// (`SessionV2::exposition`), not in gamestate.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StoryState {
-  pub summary: String,
+  /// @deprecated in favor of an in-turns solution
+  pub summary_deprecated: String,
   pub chapters: Vec<ChapterV2>,
 }
 
@@ -367,7 +358,7 @@ pub struct ChapterV2 {
 
 pub(crate) enum StoryKeypath {
   Tasks,
-  Summary,
+  SummaryDeprecated,
   Chapters,
   ChapterSummary(usize),
 }
@@ -378,7 +369,7 @@ impl IntoKeypath for StoryKeypath {
     std::iter::from_fn(move || {
       let ret = match (self, i) {
         (Self::Tasks, 0) => Some("tasks".into()),
-        (Self::Summary, 0) => Some("summary".into()),
+        (Self::SummaryDeprecated, 0) => Some("summary".into()),
         (Self::Chapters, 0) => Some("chapters".into()),
         (Self::ChapterSummary(_), 0) => Some("chapters".into()),
         (Self::ChapterSummary(idx), 1) => Some(idx.to_string().into()),

@@ -369,6 +369,7 @@ fn premise_card(exposition: &str) -> Element {
 
 fn status_row_ui() -> Element {
   let count = engine::session_turn_count();
+  let offset = engine::session_turn_offset();
   let turn_index = *TURN_INDEX.read();
   let streaming = STREAM.read().is_some();
   let show_indicator = !streaming && count.is_some_and(|count| count > 0);
@@ -378,7 +379,11 @@ fn status_row_ui() -> Element {
   let page_label = if turn_index == PREMISE_PAGE {
     "Premise".to_string()
   } else {
-    format!("{}/{}", turn_index + 1, count.unwrap_or(0))
+    format!(
+      "{}/{}",
+      offset + (turn_index + 1) as u64,
+      offset + count.unwrap_or(0) as u64
+    )
   };
 
   rsx! {

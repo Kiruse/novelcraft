@@ -109,14 +109,8 @@ fn sessions_ui(q: &Query<Vec<SessionV2>>, saves: &Query<CloudSaves>) -> Element 
                     .with_timezone(&chrono::Local)
                     .format("%Y-%m-%d %H:%M")
                     .to_string();
-                  // Preview the rolling story summary once memory has been
-                  // compressed; before that, the premise is all there is.
                   let summary = session.summary();
-                  let body = if summary.trim().is_empty() {
-                    session.exposition.clone()
-                  } else {
-                    summary
-                  };
+                  let body = summary.as_ref().unwrap_or(&session.exposition);
                   let synced = saves
                     .value()
                     .is_some_and(|saves| saves.slot_of(&session.id).is_some());
