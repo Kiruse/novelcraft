@@ -683,7 +683,8 @@ fn build_agent_loop(
       session?.modules
         .values()
         .map(|m| m.clone().toolset())
-    ))
+    )
+    .with_session_header("x-chat-session"))
 }
 
 /// Context-window fill of the last completed turn (see

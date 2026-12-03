@@ -51,7 +51,7 @@ novelcraft/
 │   └── src/
 │       ├── main.rs                   # Entry point — config load, engine construction, BOOT_CONFIG stash, launch, App
 │       ├── engine.rs                 # Engine bridge — OnceLock<Arc<Mutex<NovelCraftEngine<GuiConfig>>>>, async engine ops, generation-guarded refreshes, window-relative turn navigation
-│       ├── config.rs                 # GuiConfig — the engine config plus the GUI-owned `onboarded` flag & `seen_system_prompt_version`; implements the engine's ConfigProvider + ModelProvider (Login variants assemble the hosted-inference endpoint & account token)
+│       ├── config.rs                 # GuiConfig — the engine config plus the GUI-owned `onboarded` flag, `seen_system_prompt_version` & `quills_tapped`; implements the engine's ConfigProvider + ModelProvider (Login variants assemble the hosted-inference endpoint & account token)
 │       ├── auth.rs                   # Social-API auth — AUTH signal, boot-time session restore, login/register/logout, random usernames, sync key persistence
 │       ├── state.rs                  # Global reactive state — Query<T>, GlobalSignals (CONFIG, META, PROFILES, SESSIONS, SAVES, SESSION, TURN/TURN_INDEX, STREAM)
 │       ├── sync.rs                   # Save & settings sync — PBKDF2 key derivation from password + account creation time, AES-128-GCM blobs (NCS1 saves / NCT1 settings), cloud-saves fetch, cloud settings push/pull

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use kiruklaw_agent_loop::prompt::empty_headers;
 use kiruklaw_agent_loop::{
   Conversation, ConversationMessage, OpenAiCompatible, prompt as llm_prompt,
 };
@@ -476,6 +477,7 @@ pub(crate) async fn summarize(
     ],
     // The summarizer is a one-shot call — no reasoning requested.
     None,
+    &empty_headers(),
     discard_channel(),
   ).await?;
 

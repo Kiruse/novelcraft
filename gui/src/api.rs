@@ -441,6 +441,8 @@ impl ApiClient {
   /// `GET /quills/history` — the earn/spend ledger, newest first. Keyset
   /// pagination: the next page anchors at the last id in `result` while
   /// `has_more` is true, so pages never shift when new entries arrive.
+  /// `from_id` is **inclusive** — the page starts at exactly that id — so
+  /// a caller paging forward must skip the anchor row it already has.
   pub async fn quills_history(
     &self,
     from_id: Option<i64>,

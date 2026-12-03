@@ -7,9 +7,11 @@ use novelcraft_engine::game::turns::TurnV2;
 use tw_merge::tw_merge;
 
 use crate::comps::{
-  Button, BtnVariant, CollapsibleSection, Field, Loading, Markdown, NavBack, QuillsBox,
+  Button, BtnVariant, CollapsibleSection, Field, Loading, Markdown,
   UserAvatar, UserBox, INPUT_CLASS,
 };
+use crate::comps::buttons::NavBack;
+use crate::comps::quills::QuillsBox;
 use crate::engine;
 use crate::modules::{module_context, EditingLeaf, StatePath};
 use crate::state::{Query, StreamState, CONTEXT_USAGE, PREMISE_PAGE, PROFILES, REASONING, SESSION, STREAM, TURN, TURN_INDEX};

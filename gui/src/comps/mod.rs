@@ -10,10 +10,14 @@ use crate::api;
 use crate::auth::{self, AUTH};
 use crate::engine;
 use crate::error::GuiError;
-use crate::events::QUILLS;
 use crate::markdown::{self, Block, Segment};
-use crate::screens::{Route, go_back};
-use crate::toast::{Toast, push_toast};
+use crate::screens::Route;
+
+pub mod buttons;
+pub mod quills;
+
+use buttons::{NavBack, SettingsGear};
+use quills::QuillsBox;
 
 /// Shared class list for text inputs.
 pub const INPUT_CLASS: &str = "w-full min-w-0 px-3 py-2 bg-transparent border border-nc-border rounded-sm text-nc-text \
@@ -754,119 +758,6 @@ pub fn Screen(props: ScreenProps) -> Element {
           {props.children}
         }
       }
-    }
-  }
-}
-
-#[component]
-pub fn SettingsGear() -> Element {
-  let nav = navigator();
-  rsx! {
-    button {
-      class: "group p-1 cursor-pointer text-nc-text hover:opacity-70",
-      onclick: move |_| {
-        nav.push(Route::Settings {});
-      },
-      svg {
-        class: "w-5 h-5 transition-transform duration-300 group-hover:rotate-90",
-        view_box: "0 0 24 24",
-        fill: "none",
-        stroke: "currentColor",
-        stroke_width: "2",
-        stroke_linecap: "round",
-        stroke_linejoin: "round",
-        path { d: "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" }
-        circle { cx: "12", cy: "12", r: "3" }
-      }
-    }
-  }
-}
-
-/// Back arrow rendered as the leading flex item of the screen title bar —
-/// walks the router history one step back.
-#[component]
-pub fn NavBack(CommonProps { class }: CommonProps) -> Element {
-  let route = use_route::<Route>();
-  rsx! {
-    button {
-      class: tw_merge!("flex-none p-1 cursor-pointer text-nc-text hover:opacity-70", class),
-      onclick: move |_| go_back(route.clone()),
-      svg {
-        class: "w-6 h-5",
-        view_box: "0 0 24 24",
-        fill: "none",
-        stroke: "currentColor",
-        stroke_width: "2",
-        stroke_linecap: "round",
-        stroke_linejoin: "round",
-        path { d: "M27 12H3" }
-        path { d: "M8 19l-7-7 7-7" }
-      }
-    }
-  }
-}
-
-/// Quill balance next to the title bar's `UserBox`: a feather icon beside
-/// the live balance from the shared account-event stream
-/// ([`crate::events::QUILLS`], an em dash while the first seed is in
-/// flight). Clicking claims the daily free quills — a success toast on
-/// success, an informational toast when the daily claim was already used
-/// (HTTP 409). The icon keeps the control compact enough for narrow
-/// viewports while the balance stays glanceable on every platform.
-#[component]
-pub fn QuillsBox(CommonProps { class }: CommonProps) -> Element {
-  let signed_in = AUTH.read().user.is_some();
-  let mut claiming = use_signal(|| false);
-
-  let claim = move |_| {
-    claiming.set(true);
-    spawn(async move {
-      match api::client().claim_quills().await {
-        Ok(balance) => {
-          *QUILLS.write() = Some(balance.quills);
-          push_toast(Toast::success("Claimed the daily quills"));
-        }
-        Err(GuiError::ApiStatus { status: 409, .. }) => {
-          push_toast(Toast::info("Daily quills already claimed today"));
-        }
-        Err(err) => push_toast(Toast::error(format!(
-          "Failed to claim the daily quills: {err}"
-        ))),
-      }
-      claiming.set(false);
-    });
-  };
-
-  if !signed_in {
-    return rsx! {};
-  }
-
-  rsx! {
-    button {
-      class: tw_merge!("flex-none flex flex-row items-center justify-between \
-        gap-1.5 px-2 py-1 text-sm rounded-sm \
-        border border-nc-border cursor-pointer hover:border-nc-label \
-        disabled:opacity-50 disabled:cursor-default",
-        class),
-      title: "Claim the daily free quills",
-      disabled: *claiming.read(),
-      onclick: claim,
-      svg {
-        class: "w-4 h-4",
-        view_box: "0 0 24 24",
-        fill: "none",
-        stroke: "currentColor",
-        stroke_width: "2",
-        stroke_linecap: "round",
-        stroke_linejoin: "round",
-        path { d: "M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z" }
-        path { d: "M16 8 2 22" }
-        path { d: "M17.5 15H9" }
-      }
-      { match *QUILLS.read() {
-          Some(quills) => rsx! { "{quills:.2}" },
-          None => rsx! { "\u{2014}" },
-      } }
     }
   }
 }

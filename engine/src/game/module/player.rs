@@ -1,3 +1,4 @@
+use kiruklaw_agent_loop::prompt::empty_headers;
 use kiruklaw_agent_loop::{AgentToolset, ConversationMessage, OpenAiCompatible, prompt, toolset};
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +31,7 @@ impl PlayerModule {
           ConversationMessage::user(fields.to_prompt()?).into(),
         ],
         None,
+        &empty_headers(),
         discard_channel(),
       ).await?;
       let ConversationMessage::Assistant { content, .. } = msg else { unreachable!() };
