@@ -37,7 +37,7 @@ player what you're planning, keep it to reasoning only.
 ";
 
 /// Default number of turns between memory compressions.
-pub const DEFAULT_SUMMARY_THRESHOLD: usize = 50;
+pub const DEFAULT_SUMMARY_THRESHOLD: usize = 15;
 
 /// Default assumed context window (in tokens) of the dungeon master model.
 pub const DEFAULT_CONTEXT_LENGTH: u64 = 8192;

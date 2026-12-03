@@ -114,7 +114,7 @@ pub fn Settings() -> Element {
         }
       }
       Field { label: "Summary Threshold (turns)",
-        hint: "The agent maintains a rolling summary of the recent story to improve recall on an endless conversation.",
+        hint: "The agent maintains a rolling summary of the recent story to improve recall on an endless conversation. At least N turns will always be kept, with compression triggered at 2N.",
         input {
           class: INPUT_CLASS,
           value: "{threshold}",
