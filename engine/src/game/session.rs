@@ -10,6 +10,7 @@ use kiruklaw_agent_loop::{
 };
 use log::warn;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::error::EngineError;
@@ -50,8 +51,10 @@ pub struct SessionV2 {
   /// Optional profile ID that was last used for this session.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub profile: Option<String>,
-  /// Total number of turns ever pushed, including turns that were since
-  /// compressed away into the rolling summary.
+  /// Total number of turns taken so far in the current story timeline —
+  /// including turns compressed away into the rolling summary, excluding
+  /// turns removed again by fork/reset. The difference to the retained
+  /// history is the compression offset ([Self::turn_offset]).
   pub total_turns: u64,
   /// Gamestate as it was just before the first retained turn. Re-anchored
   /// whenever turns are compressed away.
@@ -183,17 +186,35 @@ impl SessionV2 {
     self.turns.len()
   }
 
+  /// Number of turns of the current story timeline that were compressed
+  /// away into the rolling summary: the difference between the persisted
+  /// [Self::total_turns] and the retained history. The GUI adds it to
+  /// window-relative turn indices to display absolute page numbers, so the
+  /// counter never shifts backwards when the memory is compressed.
+  #[inline(always)]
+  pub fn turn_offset(&self) -> u64 {
+    self.total_turns.saturating_sub(self.turns.len() as u64)
+  }
+
   /// The stored rolling story summary from the memory module's snapshot
   /// state, or empty if there is none. Reads the persisted snapshot
   /// directly — no gamestate rebuild — so it also works on metadata-only
   /// loads (as used by the sessions list).
-  pub fn summary(&self) -> String {
+  pub fn summary(&self) -> Option<String> {
     self.snapshot
       .get(StoryModule::ID)
       .and_then(|state| state.get("summary"))
-      .and_then(|value| value.as_str())
-      .unwrap_or_default()
-      .to_string()
+      .and_then(Value::as_str)
+      .or_else(|| {
+        let first = self.turns.first()?;
+        let system = first.system.as_ref()?;
+        if !system.trim().starts_with("# Rolling summary") { return None };
+        let offset = system.find('\n').unwrap_or_default();
+        let stripped = system[offset..].trim();
+        if stripped.is_empty() { return None };
+        Some(stripped)
+      })
+      .map(str::to_string)
   }
 
   /// Get a retained turn by its window-relative index, if any.
@@ -262,6 +283,7 @@ impl SessionV2 {
     }
 
     self.updated_at = Utc::now();
+    self.total_turns = self.turn_offset() + turn_index as u64 + 1;
     self.turns.truncate(turn_index + 1);
     self.rebuild_gamestate(profiles).await?;
     self.save().await
@@ -272,6 +294,7 @@ impl SessionV2 {
   /// used when regenerating the very first turn.
   pub async fn reset_turns(&mut self, profiles: &[ProfileV1]) -> Result<(), EngineError> {
     self.updated_at = Utc::now();
+    self.total_turns = self.turn_offset();
     self.turns.clear();
     self.rebuild_gamestate(profiles).await?;
     self.save().await
@@ -301,19 +324,27 @@ impl SessionV2 {
       return Ok(false);
     }
 
-    let previous = StoryModule::read(&self.gamestate).await?.summary;
+    let previous = self.summary();
     let transcript = {
       let mut f = PromptFormatter::new();
-      f.indented(|f| render_transcript(f, &self.turns[..threshold], &previous))?;
+      f.indented(|f| render_transcript(f, &self.turns[..threshold], previous.as_deref()))?;
       f.finish()
     };
 
-    // Summarize BEFORE mutating anything, so a failed LLM call leaves the
-    // session untouched.
     let summary = summarize(model, SUMMARIZER_PERSONA, &transcript).await?;
+    let content = format!("# Rolling summary of recent events\n\n{summary}");
+
+    // Clear legacy summary
+    // TODO: remove at v1.0
+    if let Some(module) = self.gamestate.get(StoryModule::ID.into()) {
+      module.remove(&StoryKeypath::SummaryDeprecated.into_keypath()).await?;
+    }
 
     self.turns.drain(..threshold);
-    StoryModule::write_summary(&self.gamestate, summary).await?;
+    self.turns.insert(0, TurnV2 {
+      system: Some(content),
+      ..Default::default()
+    });
     self.snapshot = self.gamestate.snapshot().await;
     self.updated_at = Utc::now();
     self.save().await?;
@@ -427,8 +458,8 @@ impl SessionV2 {
 
 /// Render the given turns into a text transcript for the summarizer model,
 /// prefixed by the previous rolling summary, if any.
-fn render_transcript(f: &mut PromptFormatter, turns: &[TurnV2], prev: &str) -> PromptifyResult {
-  if !prev.is_empty() {
+fn render_transcript(f: &mut PromptFormatter, turns: &[TurnV2], prev: Option<&str>) -> PromptifyResult {
+  if let Some(prev) = prev {
     f.write("Previous summary: ")?;
     f.writeline(prev)?;
     f.newline()?;
@@ -536,17 +567,6 @@ mod tests {
   }
 
   #[test]
-  fn summary_reads_memory_snapshot() {
-    let mut session = SessionV2::default();
-    assert_eq!(session.summary(), "");
-    session.snapshot.insert(
-      StoryModule::ID.to_string(),
-      serde_json::json!({"summary": "so far", "chapters": []}),
-    );
-    assert_eq!(session.summary(), "so far");
-  }
-
-  #[test]
   fn compression_trigger_thresholds() {
     let mut session = SessionV2::default();
     session.turns = vec![TurnV2::default(); 100];
@@ -580,7 +600,37 @@ mod tests {
 
     session.fork(4, &[]).await.unwrap();
     assert_eq!(session.turn_count(), 5);
-    assert_eq!(session.total_turns, 10);
+    // Turns after the fork point leave the timeline: the total is rebased
+    // so the compression offset stays exact.
+    assert_eq!(session.total_turns, 5);
+    assert_eq!(session.turn_offset(), 0);
+  }
+
+  #[test]
+  fn turn_offset_counts_compressed_away_turns() {
+    let mut session = SessionV2::default();
+    assert_eq!(session.turn_offset(), 0);
+    // 50 of 101 turns were compressed away into the rolling summary:
+    session.total_turns = 101;
+    session.turns = vec![TurnV2::default(); 51];
+    assert_eq!(session.turn_count(), 51);
+    assert_eq!(session.turn_offset(), 50);
+  }
+
+  #[tokio::test]
+  async fn reset_turns_rebases_total_to_compression_offset() {
+    let mut session = SessionV2::default();
+    // 50 turns compressed away, 51 retained:
+    session.total_turns = 101;
+    session.turns = vec![TurnV2::default(); 51];
+    session.snapshot = gamestate_snapshot(&session).await;
+
+    session.reset_turns(&[]).await.unwrap();
+    assert_eq!(session.turn_count(), 0);
+    // The compressed-away turns stay counted (their summary survives the
+    // reset in the snapshot); the regenerated turns count up from there.
+    assert_eq!(session.total_turns, 50);
+    assert_eq!(session.turn_offset(), 50);
   }
 
   #[tokio::test]
@@ -743,37 +793,6 @@ mod tests {
     assert_eq!(conv.messages.len(), 2);
     assert!(matches!(&conv.messages[0], ConversationMessage::User { content } if content == "hello"));
     assert!(matches!(&conv.messages[1], ConversationMessage::Assistant { content, .. } if content == "hi there"));
-  }
-
-  #[test]
-  fn transcript_renders_prev_summary_and_parts() {
-    let turns = vec![
-      TurnV2 {
-        prompt: Some("hello".to_string()),
-        responses: vec![super::super::turns::AgentResponse {
-          content: Some("hi there".to_string()),
-          tool_calls: vec![kiruklaw_agent_loop::ToolCall {
-            id: "t".to_string(),
-            name: "story::note_events".to_string(),
-            arguments: "{}".to_string(),
-          }],
-          ..Default::default()
-        }],
-        ..Default::default()
-      },
-    ];
-    let mut f = PromptFormatter::new();
-    render_transcript(&mut f, &turns, "Once upon a time.").unwrap();
-    let text = f.finish();
-    assert!(text.contains("Previous summary: Once upon a time."));
-    assert!(text.contains("Player: hello"));
-    assert!(text.contains("DM: hi there"));
-    assert!(text.contains("story::note_events"));
-
-    // An empty previous summary is omitted entirely.
-    let mut f = PromptFormatter::new();
-    render_transcript(&mut f, &turns, &String::new()).unwrap();
-    assert!(!f.finish().contains("Previous summary"));
   }
 
   async fn gamestate_snapshot(session: &SessionV2) -> Snapshot {

@@ -347,7 +347,6 @@ impl ModuleContext for StoryModuleContext {
 
   fn has_content(&self, state: &Value) -> bool {
     !state.get("tasks").and_then(Value::as_str).unwrap_or_default().trim().is_empty()
-      || !state.get("summary").and_then(Value::as_str).unwrap_or_default().trim().is_empty()
       || state.get("chapters").and_then(Value::as_array).is_some_and(|chapters| {
         chapters.iter().any(|chapter| {
           !chapter.get("title").and_then(Value::as_str).unwrap_or_default().trim().is_empty()
@@ -364,16 +363,12 @@ impl ModuleContext for StoryModuleContext {
     on_commit: EventHandler<(StatePath, String)>,
   ) -> Element {
     let tasks = state.get("tasks").and_then(Value::as_str).unwrap_or_default();
-    let summary = state.get("summary").and_then(Value::as_str).unwrap_or_default();
     let chapters = state.get("chapters").and_then(Value::as_array).cloned().unwrap_or_default();
 
     rsx! {
       div { class: "flex flex-col gap-3 text-sm",
         Collapsible { label: "Tasks".to_string(),
           { editable_leaf(vec!["tasks".to_string()], &Value::String(tasks.to_string()), editable, editing, on_commit) }
-        }
-        Collapsible { label: "Summary".to_string(),
-          { editable_leaf(vec!["summary".to_string()], &Value::String(summary.to_string()), editable, editing, on_commit) }
         }
         div { class: "flex flex-col gap-2",
           div { class: "text-nc-label", "Chapters" }

@@ -15,10 +15,8 @@ pub const SUMMARIZER_PERSONA: &str = r#"
 You maintain the long-term memory of an interactive fiction session. You will
 be given the current memory summary followed by a transcript of recent turns.
 Merge the transcript into the summary: keep it a concise, factual narrative of
-everything important that happened so far - characters met, key events,
-promises made, unresolved threads, and the current situation. Preserve names
-and details exactly. Omit filler and small talk. Output only the updated
-summary.
+the most important recent events, characters, promises, etc. Keep it to a max
+of 3 paragraphs.
 "#;
 
 /// Persona of the one-shot summarizer model that writes a chapter's summary
@@ -36,22 +34,14 @@ invent events that are not in the record. Output only the summary text.
 pub struct StoryModule {}
 
 impl StoryModule {
-  /// Overwrite the rolling story summary. Engine-internal; agents manage
-  /// chapters via tools instead.
-  pub(crate) async fn write_summary(state: &GameState, summary: String) -> Result<(), EngineError> {
-    state.view(Self::id())
-      .set(&StoryKeypath::Summary.into_keypath(), &summary)
-      .await
-  }
-
   /// Read the long-term story state. Missing keys default to empty.
   pub async fn read(state: &GameState) -> Result<StoryState, EngineError> {
     let Some(module) = state.get(Self::ID.into()) else {
       return Ok(Default::default());
     };
-    let summary = module.get::<String>(&StoryKeypath::Summary.into_keypath()).await.transpose()?.unwrap_or_default();
+    let summary = module.get::<String>(&StoryKeypath::SummaryDeprecated.into_keypath()).await.transpose()?.unwrap_or_default();
     let chapters = module.get::<Vec<ChapterV2>>(&StoryKeypath::Chapters.into_keypath()).await.transpose()?.unwrap_or_default();
-    Ok(StoryState { summary, chapters })
+    Ok(StoryState { summary_deprecated: summary, chapters })
   }
 
   /// Read the chapters, bootstrapping an empty stub for missing or empty
@@ -70,7 +60,7 @@ impl StoryModule {
 
   /// Read the current timeline from the module state.
   async fn read_tasklist(ctx: &GameStateView) -> Result<TodoList, EngineError> {
-    let existing = ctx.get::<String>(Self::ID.into(), &StoryKeypath::Tasks.into_keypath())
+    let existing = ctx.get::<String>(Self::ID.into(), &StoryKeypath::TasksDeprecated.into_keypath())
       .await
       .transpose()?
       .unwrap_or_default();
@@ -114,7 +104,7 @@ impl StoryModule {
   /// session's exposition into the system prompt.
   pub async fn context(&self, state: GameState, f: &mut PromptFormatter) -> PromptifyResult {
     let Some(module) = state.get(Self::ID.into()) else { return Ok(()) };
-    let tasks = module.get::<String>(&StoryKeypath::Tasks.into_keypath())
+    let tasks = module.get::<String>(&StoryKeypath::TasksDeprecated.into_keypath())
       .await
       .transpose()
       .map_err(|err| PromptifyError::generic(err.to_string()))?
@@ -129,9 +119,9 @@ impl StoryModule {
       f.writeline(&tasks)?;
     }
 
-    if !story.summary.trim().is_empty() {
+    if !story.summary_deprecated.trim().is_empty() {
       f.titleline(2, "Rolling summary")?;
-      f.writeline(&story.summary)?;
+      f.writeline(&story.summary_deprecated)?;
     }
 
     if !story.chapters.is_empty() {
@@ -165,7 +155,7 @@ impl AgentToolset<GameStateView> for StoryModule {
   /// @deprecated in favor of specialized add/check/uncheck tools, because some LLMs struggle with the semantics.
   #[tool(hidden)]
   async fn manage_timeline(&self, ctx: GameStateView, contents: String) -> anyhow::Result<String> {
-    let keypath = StoryKeypath::Tasks.into_keypath();
+    let keypath = StoryKeypath::TasksDeprecated.into_keypath();
     let existing = ctx.get::<String>(Self::ID.into(), &keypath)
       .await
       .transpose()?
@@ -198,7 +188,7 @@ impl AgentToolset<GameStateView> for StoryModule {
       return Ok("No new tasks - all are already tracked.".to_string());
     }
 
-    ctx.set(&StoryKeypath::Tasks.into_keypath(), &list.to_string()).await?;
+    ctx.set(&StoryKeypath::TasksDeprecated.into_keypath(), &list.to_string()).await?;
     Ok(format!("Added {added} task(s)."))
   }
 
@@ -224,7 +214,7 @@ impl AgentToolset<GameStateView> for StoryModule {
       return Ok("Success - no changes.".to_string());
     }
 
-    ctx.set(&StoryKeypath::Tasks.into_keypath(), &list.to_string()).await?;
+    ctx.set(&StoryKeypath::TasksDeprecated.into_keypath(), &list.to_string()).await?;
     Ok(format!("Marked {changed} task(s) as visited."))
   }
 
@@ -251,7 +241,7 @@ impl AgentToolset<GameStateView> for StoryModule {
       return Ok("Success - no changes.".to_string());
     }
 
-    ctx.set(&StoryKeypath::Tasks.into_keypath(), &list.to_string()).await?;
+    ctx.set(&StoryKeypath::TasksDeprecated.into_keypath(), &list.to_string()).await?;
     Ok(format!("Marked {changed} task(s) as outstanding again."))
   }
 
@@ -348,7 +338,8 @@ impl From<StoryModule> for super::GameplayModule {
 /// (`SessionV2::exposition`), not in gamestate.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StoryState {
-  pub summary: String,
+  /// @deprecated in favor of an in-turns solution
+  pub summary_deprecated: String,
   pub chapters: Vec<ChapterV2>,
 }
 
@@ -366,10 +357,11 @@ pub struct ChapterV2 {
 }
 
 pub(crate) enum StoryKeypath {
-  Tasks,
-  Summary,
+  TasksDeprecated,
+  SummaryDeprecated,
   Chapters,
   ChapterSummary(usize),
+  Quest(String),
 }
 
 impl IntoKeypath for StoryKeypath {
@@ -377,12 +369,14 @@ impl IntoKeypath for StoryKeypath {
     let mut i = 0usize;
     std::iter::from_fn(move || {
       let ret = match (self, i) {
-        (Self::Tasks, 0) => Some("tasks".into()),
-        (Self::Summary, 0) => Some("summary".into()),
+        (Self::TasksDeprecated, 0) => Some("tasks".into()),
+        (Self::SummaryDeprecated, 0) => Some("summary".into()),
         (Self::Chapters, 0) => Some("chapters".into()),
         (Self::ChapterSummary(_), 0) => Some("chapters".into()),
         (Self::ChapterSummary(idx), 1) => Some(idx.to_string().into()),
         (Self::ChapterSummary(_), 2) => Some("summary".into()),
+        (Self::Quest(_), 0) => Some("quests".into()),
+        (Self::Quest(id), 1) => Some(id.as_str().into()),
         _ => None,
       };
       if ret.is_some() {
@@ -424,7 +418,7 @@ mod tests {
     // Uncheck (`intro`) and remove (`the road`) attempts are ignored.
     module.manage_timeline(view.clone(), "[ ] intro".to_string()).await.unwrap();
 
-    let timeline = view.get::<String>(StoryModule::ID.into(), &StoryKeypath::Tasks.into_keypath())
+    let timeline = view.get::<String>(StoryModule::ID.into(), &StoryKeypath::TasksDeprecated.into_keypath())
       .await
       .transpose()
       .unwrap()
@@ -599,7 +593,7 @@ mod tests {
       .await
       .unwrap();
 
-    let timeline = view.get::<String>(StoryModule::ID.into(), &StoryKeypath::Tasks.into_keypath())
+    let timeline = view.get::<String>(StoryModule::ID.into(), &StoryKeypath::TasksDeprecated.into_keypath())
       .await
       .transpose()
       .unwrap()
@@ -616,7 +610,7 @@ mod tests {
     module.add_task(view.clone(), "find a map\nvisit the market".to_string()).await.unwrap();
     module.check_task(view.clone(), "- [x] Find a Map".to_string()).await.unwrap();
 
-    let timeline = view.get::<String>(StoryModule::ID.into(), &StoryKeypath::Tasks.into_keypath())
+    let timeline = view.get::<String>(StoryModule::ID.into(), &StoryKeypath::TasksDeprecated.into_keypath())
       .await
       .transpose()
       .unwrap()
@@ -644,7 +638,7 @@ mod tests {
     module.uncheck_task(view.clone(), "- [x] FIND A MAP".to_string()).await.unwrap();
 
     let timeline = state.view(StoryModule::ID.to_string())
-      .get::<String>(StoryModule::ID.into(), &StoryKeypath::Tasks.into_keypath())
+      .get::<String>(StoryModule::ID.into(), &StoryKeypath::TasksDeprecated.into_keypath())
       .await
       .transpose()
       .unwrap()
@@ -665,6 +659,6 @@ mod tests {
       assert!(module.check_task(view.clone(), contents.to_string()).await.is_err());
       assert!(module.uncheck_task(view.clone(), contents.to_string()).await.is_err());
     }
-    assert!(view.get::<String>(StoryModule::ID.into(), &StoryKeypath::Tasks.into_keypath()).await.transpose().unwrap().is_none());
+    assert!(view.get::<String>(StoryModule::ID.into(), &StoryKeypath::TasksDeprecated.into_keypath()).await.transpose().unwrap().is_none());
   }
 }

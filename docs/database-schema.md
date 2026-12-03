@@ -55,7 +55,7 @@ Those files are ALL there is — no page batches, no checkpoint files, no separa
 
 - `created_at` / `updated_at` are RFC3339 strings (custom serde in `engine/src/util/mod.rs`, applied via `serde(with)` attributes)
 - `modules` maps module IDs to their `GameplayModule` enum variant; module IDs **must** equal the toolset namespace (snake_case struct name with the `_module` suffix stripped) — tool-call replay resolves recorded calls by this key
-- `total_turns` counts every turn ever pushed, including turns since compressed away into the rolling summary
+- `total_turns` counts the turns taken so far in the current story timeline: turns compressed away into the rolling summary stay counted (the difference to the retained `turns` is the compression offset, `SessionV2::turn_offset` — the GUI adds it to window-relative indices for absolute page numbers), while turns removed again by fork/reset are subtracted
 - File version must be `2`; other versions are rejected (`SessionV2::deserialize_version`), and `NovelCraftEngine::list_sessions` skips such files with a warning (legacy session *directories* are ignored)
 - The `gamestate` is NOT persisted — it is rebuilt on load
 
