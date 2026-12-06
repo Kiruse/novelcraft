@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::ops::{Deref, DerefMut};
 
 use novelcraft_engine::agent_loop::{AgentLoopError, OpenAiCompatible};
-use novelcraft_engine::config::{ConfigProvider, DEFAULT_HOST, ModelConfig, ModelPurpose, NovelCraftConfig};
+use novelcraft_engine::config::{ConfigProvider, ModelConfig, ModelPurpose, NovelCraftConfig};
 use novelcraft_engine::game::engine::ModelProvider;
 use novelcraft_engine::util::fs;
 use serde::{Deserialize, Serialize};
@@ -73,7 +73,7 @@ impl ConfigProvider for GuiConfig {
 
 impl ModelProvider for GuiConfig {
   fn get_model(&self, purpose: ModelPurpose) -> impl OpenAiCompatible {
-    Model(self.base.models[purpose].clone())
+    Model(self.base.models_or_default()[purpose].clone())
   }
 }
 
@@ -100,7 +100,7 @@ struct Model(ModelConfig);
 impl OpenAiCompatible for Model {
   fn base_url(&self) -> Cow<'_, str> {
     match &self.0 {
-      ModelConfig::Login { .. } => Cow::Borrowed(DEFAULT_HOST),
+      ModelConfig::Login { .. } => Cow::Borrowed("https://api.novelcraft.quest"),
       ModelConfig::OpenAiCompatible { base_url, .. } => Cow::Borrowed(base_url),
     }
   }

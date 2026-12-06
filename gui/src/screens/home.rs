@@ -173,7 +173,7 @@ fn PromptUpdateNotice() -> Element {
 
   let apply = move |_| {
     let mut config = CONFIG.read().value().cloned().unwrap_or_default();
-    config.system_prompt = prompt.clone();
+    config.system_prompt = Some(prompt.clone());
     config.seen_system_prompt_version = Some(version);
     spawn(async move {
       if let Err(err) = engine::save_config(config).await {

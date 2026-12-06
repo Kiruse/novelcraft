@@ -1,9 +1,7 @@
 use std::time::Duration;
 
 use dioxus::prelude::*;
-use novelcraft_engine::config::{
-  DEFAULT_HOST, DEFAULT_MODEL, ModelConfig, ModelPurpose, NovelCraftConfig,
-};
+use novelcraft_engine::config::{ModelConfig, ModelPurpose, NovelCraftConfig};
 use tw_merge::tw_merge;
 
 use crate::api;
@@ -265,9 +263,9 @@ impl Default for ModelFields {
   fn default() -> Self {
     Self {
       source: ModelSource::Login,
-      base_url: DEFAULT_HOST.to_string(),
+      base_url: String::new(),
       api_key: String::new(),
-      model: DEFAULT_MODEL.to_string(),
+      model: "google/gemma-4-26b-a4b-it".to_string(),
     }
   }
 }
@@ -277,7 +275,7 @@ impl ModelFields {
     match model_cfg {
       ModelConfig::Login { model } => Self {
         source: ModelSource::Login,
-        base_url: DEFAULT_HOST.to_string(),
+        base_url: String::new(),
         api_key: String::new(),
         model: model.clone(),
       },
@@ -293,7 +291,8 @@ impl ModelFields {
   /// Write the fields into the model config under `purpose`.
   pub fn write_to(self, purpose: ModelPurpose, config: &mut NovelCraftConfig) {
     let ModelFields { source, base_url, api_key, model } = self;
-    config.models[purpose] = match source {
+    let models = config.models.get_or_insert_with(NovelCraftConfig::default_models);
+    models[purpose] = match source {
       ModelSource::Login => ModelConfig::Login {
         model: model.trim().to_string(),
       },
@@ -442,7 +441,7 @@ pub fn ModelGroup(props: ModelGroupProps) -> Element {
               div { class: "flex flex-row items-center gap-1 w-full",
                 input {
                   class: INPUT_CLASS,
-                  placeholder: DEFAULT_HOST,
+                  placeholder: "https://openrouter.ai/v1",
                   value: "{fields.read().base_url}",
                   oninput: set_base_url,
                 }

@@ -23,9 +23,9 @@ pub fn Onboarding() -> Element {
   // already set up.
   use_effect(move || {
     let Query::Recent(config) = &*CONFIG.read() else { return };
-    dm.set(ModelFields::from_config(&config.models[ModelPurpose::DungeonMaster]));
-    suggestions.set(ModelFields::from_config(&config.models[ModelPurpose::Suggestions]));
-    summarizer.set(ModelFields::from_config(&config.models[ModelPurpose::Summarizer]));
+    dm.set(ModelFields::from_config(&config.models_or_default()[ModelPurpose::DungeonMaster]));
+    suggestions.set(ModelFields::from_config(&config.models_or_default()[ModelPurpose::Suggestions]));
+    summarizer.set(ModelFields::from_config(&config.models_or_default()[ModelPurpose::Summarizer]));
   });
 
   let finish = move |_| {
@@ -42,7 +42,7 @@ pub fn Onboarding() -> Element {
       // server prompt on the first successful fetch.
       match api::client().meta().await {
         Ok(meta) => {
-          config.system_prompt = meta.default_system_prompt.trim().to_string();
+          config.system_prompt = Some(meta.default_system_prompt.trim().to_string());
           config.seen_system_prompt_version = Some(meta.default_system_prompt_version);
         }
         Err(err) => warn!("Failed to fetch the default system prompt: {err}"),

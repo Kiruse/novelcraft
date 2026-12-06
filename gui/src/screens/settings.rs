@@ -26,33 +26,27 @@ pub fn Settings() -> Element {
   // it publishes a value.
   use_effect(move || {
     let Query::Recent(config) = &*CONFIG.read() else { return };
-    steps.set(config.max_agent_steps.to_string());
-    system_prompt.set(config.system_prompt.clone());
-    threshold.set(config.summary_threshold.to_string());
-    context_length.set(config.context_length.to_string());
-    dm.set(ModelFields::from_config(&config.models[ModelPurpose::DungeonMaster]));
-    suggestions.set(ModelFields::from_config(&config.models[ModelPurpose::Suggestions]));
-    summarizer.set(ModelFields::from_config(&config.models[ModelPurpose::Summarizer]));
+    steps.set(config.max_agent_steps_or_default().to_string());
+    system_prompt.set(config.system_prompt_or_default().to_string());
+    threshold.set(config.summary_threshold_or_default().to_string());
+    context_length.set(config.context_length_or_default().to_string());
+    dm.set(ModelFields::from_config(&config.models_or_default()[ModelPurpose::DungeonMaster]));
+    suggestions.set(ModelFields::from_config(&config.models_or_default()[ModelPurpose::Suggestions]));
+    summarizer.set(ModelFields::from_config(&config.models_or_default()[ModelPurpose::Summarizer]));
   });
 
   let save = move |_| {
     let mut config = CONFIG.read().value().cloned().unwrap_or_default();
-    config.max_agent_steps = steps
-      .read()
-      .trim()
-      .parse()
-      .unwrap_or(config.max_agent_steps);
-    config.summary_threshold = threshold
-      .read()
-      .trim()
-      .parse()
-      .unwrap_or(config.summary_threshold);
-    config.context_length = context_length
-      .read()
-      .trim()
-      .parse()
-      .unwrap_or(config.context_length);
-    config.system_prompt = system_prompt.read().clone();
+    if let Ok(steps) = steps.read().trim().parse::<u8>() {
+      config.max_agent_steps = Some(steps);
+    }
+    if let Ok(threshold) = threshold.read().trim().parse::<usize>() {
+      config.summary_threshold = Some(threshold);
+    }
+    if let Ok(context_length) = context_length.read().trim().parse::<u64>() {
+      config.context_length = Some(context_length);
+    }
+    config.system_prompt = Some(system_prompt.read().clone());
     dm.read().clone().write_to(ModelPurpose::DungeonMaster, &mut config);
     suggestions.read().clone().write_to(ModelPurpose::Suggestions, &mut config);
     summarizer.read().clone().write_to(ModelPurpose::Summarizer, &mut config);

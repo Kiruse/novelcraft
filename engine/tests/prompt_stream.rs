@@ -52,7 +52,7 @@ async fn prompt_commits_streamed_content() {
   let (base_url, _server) = serve_sse(vec![body.to_string()]).await;
 
   let mut config = NovelCraftConfig::default();
-  config.models[ModelPurpose::DungeonMaster] = ModelConfig::OpenAiCompatible {
+  config.models.as_mut().unwrap()[ModelPurpose::DungeonMaster] = ModelConfig::OpenAiCompatible {
     base_url,
     api_key: String::new(),
     model: "test-model".to_string(),
@@ -104,7 +104,7 @@ async fn prompt_executes_namespaced_tool_calls() {
   let (base_url, _server) = serve_sse(vec![tool_call.to_string(), final_body.to_string()]).await;
 
   let mut config = NovelCraftConfig::default();
-  config.models[ModelPurpose::DungeonMaster] = ModelConfig::OpenAiCompatible {
+  config.models.as_mut().unwrap()[ModelPurpose::DungeonMaster] = ModelConfig::OpenAiCompatible {
     base_url,
     api_key: String::new(),
     model: "test".to_string(),

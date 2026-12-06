@@ -199,7 +199,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     let usage = session.try_turn(session.turn_count().checked_sub(1)?)?.usage?;
     Some(ContextUsage {
       input_tokens: usage.input_tokens,
-      context_length: self.get_base_config().context_length,
+      context_length: self.get_base_config().context_length_or_default(),
     })
   }
 
@@ -516,7 +516,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
   /// exceeds `2 * summary_threshold` turns. Failures are logged & retried on
   /// a later trigger — never surfaced to the player.
   async fn compress_memory_if_due(&mut self) {
-    let threshold = self.get_base_config().summary_threshold;
+    let threshold = self.get_base_config().summary_threshold_or_default();
     let Some(session) = self.session.as_mut() else { return };
     if !session.should_compress(threshold) {
       return;
@@ -556,7 +556,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
   fn system_prompt_msg(&self, modids: &[Cow<'_, str>]) -> Result<ConversationMessage, EngineError> {
     let mut f = PromptFormatter::new();
 
-    f.writeline(&self.get_base_config().system_prompt)?;
+    f.writeline(self.get_base_config().system_prompt_or_default())?;
 
     let direction = self.session().map(|s| s.creative_direction.clone()).unwrap_or_default();
     if !direction.trim().is_empty() {
@@ -618,7 +618,7 @@ pub trait ModelProvider {
 /// signed-in account's session token.
 impl ModelProvider for NovelCraftConfig {
   fn get_model(&self, purpose: ModelPurpose) -> impl OpenAiCompatible {
-    EngineModel(self.models[purpose].clone())
+    EngineModel(self.models_or_default()[purpose].clone())
   }
 }
 
@@ -627,7 +627,7 @@ struct EngineModel(ModelConfig);
 impl OpenAiCompatible for EngineModel {
   fn base_url(&self) -> Cow<'_, str> {
     match &self.0 {
-      ModelConfig::Login { .. } => Cow::Borrowed(crate::config::DEFAULT_HOST),
+      ModelConfig::Login { .. } => Cow::Borrowed("https://api.novelcraft.quest"),
       ModelConfig::OpenAiCompatible { base_url, .. } => Cow::Borrowed(base_url),
     }
   }
