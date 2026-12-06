@@ -164,6 +164,32 @@ impl SessionV2 {
     Ok(res)
   }
 
+  /// Serialize this session to a pretty-printed JSON string — the export
+  /// format is identical to the persisted session file.
+  pub fn export_json(&self) -> Result<String, EngineError> {
+    serde_json::to_string_pretty(self)
+      .map_err(|e| EngineError::parse(format!("Serialize error: {e}")))
+  }
+
+  /// Parse a session from an exported JSON string and persist it to the
+  /// sessions directory. The input carries the session file's own format —
+  /// and its version gate, so incompatible exports are rejected. Modules
+  /// missing from the imported set (e.g. sessions exported before a module
+  /// existed) are seeded. When the parsed session collides with an
+  /// existing local story file, a fresh session ID is minted — an import
+  /// never overwrites local data. The returned session is metadata-only:
+  /// its gamestate is not rebuilt (loading the story does).
+  pub async fn import_json(json: &str) -> Result<SessionV2, EngineError> {
+    let mut session: SessionV2 = serde_json::from_str(json)
+      .map_err(|e| EngineError::parse(format!("Parse error: {e}")))?;
+    session.seed_missing_modules();
+    if SessionV2::load_metadata(&session.id).await.is_ok() {
+      session.id = Uuid::new_v4().to_string();
+    }
+    session.save().await?;
+    Ok(session)
+  }
+
   /// Seed any gameplay modules missing from this session's module set —
   /// sessions created before a module existed carry an outdated set; the
   /// DM's toolset must stay complete. Missing module states are empty, so
@@ -558,6 +584,31 @@ mod tests {
       serde_json::to_string(&restored.turns).unwrap(),
       serde_json::to_string(&session.turns).unwrap(),
     );
+  }
+
+  #[tokio::test]
+  async fn import_export_roundtrip_and_collision() {
+    let mut session = SessionV2::default();
+    session.title = "Exported".to_string();
+    session.exposition = "A premise.".to_string();
+    session.total_turns = 3;
+    let json = session.export_json().unwrap();
+
+    // The story's file doesn't exist yet — the import keeps its ID and
+    // persists it under that path.
+    let imported = SessionV2::import_json(&json).await.unwrap();
+    assert_eq!(imported.id, session.id);
+    assert_eq!(imported.title, "Exported");
+    assert_eq!(imported.total_turns, 3);
+    assert!(imported.modules.contains_key("locations"));
+
+    // A second import collides with the persisted copy — a fresh ID is
+    // minted so the import never overwrites local data.
+    let second = SessionV2::import_json(&json).await.unwrap();
+    assert_ne!(second.id, session.id);
+
+    SessionV2::delete(&imported.id).await.unwrap();
+    SessionV2::delete(&second.id).await.unwrap();
   }
 
   #[test]

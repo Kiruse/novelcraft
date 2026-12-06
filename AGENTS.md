@@ -69,6 +69,7 @@ novelcraft/
 │       ├── auth.rs             # Social-API auth — AUTH signal, boot-time session restore, login/register/logout, random usernames
 │       ├── sync.rs             # Save sync — PBKDF2 key derivation, AES-128-GCM blobs, cloud-saves fetch & auto-push
 │       ├── events.rs           # Shared account-event stream (GET /events) — supervisor task + QUILLS signal (live balance)
+│       ├── io/                 # Story import/export UX — FileUpload (hidden `<input type="file">` + dropzone) & FileDownload (blob-URL download on web, Downloads-dir copy with `_N` dedup on native), `sanitize_file_name`
 │       ├── state.rs            # Global reactive state — Query<T> (Empty/Error/Stale/Recent), GlobalSignals (CONFIG, PROFILES, SESSIONS, SESSION, TURN/TURN_INDEX, STREAM)
 │       ├── toast.rs            # Toast notifications (global signal + fixed overlay component)
 │       ├── comps.rs            # Shared components (Screen, Button, Chip, Field, FieldGroup, CollapsibleSection, ModelFields/ModelGroup, Loading, Markdown, SettingsGear, NavBack, QuillsBox, UserBox)
@@ -79,12 +80,12 @@ novelcraft/
 │       ├── error.rs            # GuiError (thiserror): Engine/Api/ApiStatus variants
 │       └── screens/            # Route enum (Routable, mod.rs) + one component module per screen
 │           ├── mod.rs          # Route enum + go_back()
-│           ├── home.rs         # Session list
+│           ├── home.rs         # Session list + story import (right of the "Sessions" title)
 │           ├── onboarding.rs   # First-boot onboarding (2 steps: local-first pitch, BYO-LLM config) — NOT a route; gated by config.onboarded
 │           ├── login.rs        # Login / account creation (mode toggle; optional username → random adjective.animal.NNN fallback)
 │           ├── settings.rs     # Engine config editor (models, system prompt, summary threshold)
 │           ├── create_story.rs # New vignette + inspiration browser (debounced tag-filtered fetches)
-│           ├── story_overview.rs # Session detail + Play/Delete (with confirm dialog) buttons, editable premise & creative direction (Advanced section)
+│           ├── story_overview.rs # Session detail + Play/Edit/Export/Delete (with confirm dialog) buttons, editable premise & creative direction (Advanced section)
 │           └── story_gameplay.rs # Game view — turns, streaming, chat bar, memory sidebar, profile popover, swipe
 └── docs/                       # Comprehensive documentation
     ├── gui-architecture.md     # Dioxus GUI components, screens, styling conventions
@@ -417,6 +418,8 @@ All build and development commands are in the root `justfile`.
 | `sse-core` (default-features = false, features = std, stream) | SSE parsing for the account event stream — the same crate & feature set the engine's agent loop (kiruklaw) uses, so the stack shares one build |
 | `futures-util` / `bytes` | `StreamExt`/`Bytes` for the SSE stream plumbing in `gui/src/api.rs` |
 | `gloo-timers` (wasm target) + `gui/src/time.rs` | Platform-split sleeping — tokio native, JS timers on web (`tokio::time` panics on wasm) |
+| `dirs` (native target) | Resolves the user's Downloads directory for story exports (`gui/src/io/download.rs`) |
+| `web-sys` / `js-sys` / `wasm-bindgen` (wasm target) | Blob-URL downloads of story exports on web (`gui/src/io/download.rs`) |
 | `log` | Logging facade (explicit imports — a glob `use log::*` collides with the Dioxus prelude) |
 | `console_log` (wasm target) | Forwards the `log` facade to the browser console on web (`env_logger` has no wasm backend) |
 | `chrono` | Local-time formatting of session timestamps (used by `screens/home.rs`) |

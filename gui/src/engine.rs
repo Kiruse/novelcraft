@@ -294,6 +294,30 @@ pub async fn delete_session(id: String) -> Result<(), EngineError> {
   res
 }
 
+/// Serialize the story `id` to a pretty JSON string — the same format the
+/// session files persist — for exporting it to a file.
+pub async fn export_session_string(id: String) -> Result<String, EngineError> {
+  SessionV2::load_metadata(&id).await?.export_json()
+}
+
+/// Parse a story from an exported JSON string and persist it as a new
+/// local story (a colliding story ID gets a fresh one — imports never
+/// overwrite). Refreshes the sessions query; toasts on the outcome.
+pub async fn import_session(json: String) -> Result<SessionV2, EngineError> {
+  match SessionV2::import_json(&json).await {
+    Ok(session) => {
+      push_toast(Toast::success(format!("Imported \"{}\"", session.title)));
+      refresh_sessions();
+      Ok(session)
+    }
+    Err(err) => {
+      error!("Failed to import the story: {err}");
+      push_toast(Toast::error(format!("Failed to import the story: {err}")));
+      Err(err)
+    }
+  }
+}
+
 /// Create a new, empty profile, make it the active one and persist the
 /// config. Refreshes the profiles & session queries on success; toasts on
 /// failure.

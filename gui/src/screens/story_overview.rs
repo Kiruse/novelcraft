@@ -6,6 +6,7 @@ use crate::comps::{
   INPUT_CLASS,
 };
 use crate::engine;
+use crate::io::FileDownload;
 use crate::screens::{Route, go_back};
 use crate::state::{SAVES, SESSIONS};
 
@@ -16,6 +17,19 @@ pub fn StoryOverview(id: String) -> Element {
   // refreshed too, so the sync section knows the story's current slot.
   use_hook(engine::refresh_sessions);
   use_hook(engine::refresh_saves);
+
+  // The story export is resolved ahead of time so the FileDownload
+  // trigger can hand over ready content (clicks only ever see the loaded
+  // value; fetch failures surface as a toast on click).
+  let export_id = id.clone();
+  let export = use_resource(move || {
+    let session_id = export_id.clone();
+    async move {
+      engine::export_session_string(session_id)
+        .await
+        .map_err(|err| err.to_string())
+    }
+  });
 
   let nav = navigator();
   // `None` while the sessions query hasn't resolved yet, `Some(None)` once
@@ -36,6 +50,13 @@ pub fn StoryOverview(id: String) -> Element {
     .filter(|title| !title.is_empty());
   let is_resolved = session.as_ref().is_some_and(|session| session.is_some());
   let play_id = id.clone();
+  // Default file name of the export — derived before `title_for_dialog`
+  // is moved into the delete dialog below. The FileDownload trigger
+  // sanitizes it on use.
+  let export_name = format!(
+    "{}.json",
+    title_for_dialog.as_deref().unwrap_or("story")
+  );
   let cloud_synced = SAVES
     .read()
     .value()
@@ -97,6 +118,14 @@ pub fn StoryOverview(id: String) -> Element {
                 variant: BtnVariant::Secondary,
                 on_click: move |_| editing.set(true),
               }
+            }) }
+            { is_resolved.then(|| rsx! {
+                FileDownload {
+                  label: "Export",
+                  variant: BtnVariant::Secondary,
+                  file_name: export_name.clone(),
+                  content: export.value(),
+                }
             }) }
             Button {
               label: "Delete",

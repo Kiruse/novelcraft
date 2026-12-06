@@ -5,6 +5,7 @@ mod config;
 mod engine;
 mod error;
 mod events;
+mod io;
 mod markdown;
 mod modules;
 mod screens;

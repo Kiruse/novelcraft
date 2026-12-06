@@ -6,6 +6,7 @@ use super::Route;
 use crate::auth::AUTH;
 use crate::comps::{BtnVariant, Button, Loading, Markdown, Screen};
 use crate::engine;
+use crate::io::{FileData, FileUpload};
 use crate::state::{CONFIG, META, Query, SESSIONS, SAVES};
 use crate::sync::CloudSaves;
 use crate::toast::{Toast, push_toast};
@@ -32,7 +33,10 @@ pub fn Home() -> Element {
       CreateVignette {}
       PromptUpdateNotice {}
       div { class: "flex flex-col gap-1 w-full",
-        div { class: "text-2xl", "Sessions" }
+        div { class: "flex flex-row items-center justify-between w-full",
+          div { class: "text-2xl", "Sessions" }
+          ImportStory {}
+        }
         { signed_in.then(|| rsx! { SyncStatus { saves: saves_q.clone() } }) }
       }
       { sessions_ui(&sessions_q, &saves_q) }
@@ -75,6 +79,46 @@ fn SyncStatus(saves: Query<CloudSaves>) -> Element {
           path { d: "M23 4v6h-6" }
           path { d: "M1 20v-6h6" }
           path { d: "M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" }
+        }
+      }
+    }
+  }
+}
+
+/// Import entry right of the "Sessions" heading: clicking opens the
+/// platform file picker; dropping a story export file onto the trigger
+/// imports it directly. Imports never overwrite existing stories — a
+/// colliding story ID gets a fresh one.
+#[component]
+fn ImportStory() -> Element {
+  rsx! {
+    FileUpload {
+      accept: ".json",
+      on_file: move |file: FileData| {
+        spawn(async move {
+          match file.read_string().await {
+            Ok(json) => {
+              // The bridge toasts on the outcome — the result is ignored.
+              let _ = engine::import_session(json).await;
+            }
+            Err(err) => push_toast(Toast::error(format!("Failed to read the story file: {err}"))),
+          }
+        });
+      },
+      span {
+        class: "p-1 text-nc-text hover:opacity-70",
+        title: "Import a story from an exported file",
+        svg {
+          class: "w-4 h-4",
+          view_box: "0 0 24 24",
+          fill: "none",
+          stroke: "currentColor",
+          stroke_width: "2",
+          stroke_linecap: "round",
+          stroke_linejoin: "round",
+          path { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }
+          path { d: "M7 10l5 5 5-5" }
+          path { d: "M12 3v12" }
         }
       }
     }

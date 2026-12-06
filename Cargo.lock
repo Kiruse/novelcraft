@@ -3323,10 +3323,12 @@ dependencies = [
  "console_error_panic_hook",
  "console_log",
  "dioxus",
+ "dirs",
  "env_logger",
  "futures-util",
  "getrandom 0.3.4",
  "gloo-timers",
+ "js-sys",
  "log",
  "novelcraft-engine",
  "pbkdf2",
@@ -3339,6 +3341,8 @@ dependencies = [
  "tokio",
  "tw_merge",
  "uuid",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
