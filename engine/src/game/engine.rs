@@ -234,7 +234,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     self.get_base_config().save().await
   }
 
-  /// Read the active session's long-term story state (summary, chapters).
+  /// Read the active session's long-term story state (chapters, quests).
   pub async fn story_state(&self) -> Result<StoryState, EngineError> {
     StoryModule::read(&self.session()?.gamestate).await
   }

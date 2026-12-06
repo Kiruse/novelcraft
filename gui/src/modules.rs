@@ -362,13 +362,23 @@ impl ModuleContext for StoryModuleContext {
     editing: Signal<EditingLeaf>,
     on_commit: EventHandler<(StatePath, String)>,
   ) -> Element {
-    let tasks = state.get("tasks").and_then(Value::as_str).unwrap_or_default();
+    let quests = state.get("quests").and_then(Value::as_object).cloned().unwrap_or_default();
     let chapters = state.get("chapters").and_then(Value::as_array).cloned().unwrap_or_default();
 
     rsx! {
       div { class: "flex flex-col gap-3 text-sm",
-        Collapsible { label: "Tasks".to_string(),
-          { editable_leaf(vec!["tasks".to_string()], &Value::String(tasks.to_string()), editable, editing, on_commit) }
+        div { class: "flex flex-col gap-2",
+          div { class: "text-nc-label", "Quest Book" }
+          for (id, quest) in ordered_quests(quests) {
+            QuestNode {
+              key: "{id}",
+              id: id.clone(),
+              quest,
+              editable,
+              editing,
+              on_commit,
+            }
+          }
         }
         div { class: "flex flex-col gap-2",
           div { class: "text-nc-label", "Chapters" }
@@ -410,6 +420,123 @@ impl ModuleContext for StoryModuleContext {
   }
 }
 
+/// Order quest entries by their numeric `quest-{n}` ID suffix (creation
+/// order), falling back to key order for foreign keys.
+fn ordered_quests(quests: serde_json::Map<String, Value>) -> Vec<(String, Value)> {
+  let mut ordered: Vec<(String, Value)> = quests.into_iter().collect();
+  ordered.sort_by(|(a, _), (b, _)| match (
+    a.strip_prefix("quest-").and_then(|suffix| suffix.parse::<u64>().ok()),
+    b.strip_prefix("quest-").and_then(|suffix| suffix.parse::<u64>().ok()),
+  ) {
+    (Some(a), Some(b)) => a.cmp(&b),
+    _ => a.cmp(b),
+  });
+  ordered
+}
+
+/// Sidebar header label of a quest, mirroring the engine's quest-book
+/// context rendering: `[ ] Title (ID, x outstanding, y completed)`,
+/// `[x] Title (ID)` or `[ ] ~~Title (ID)~~`.
+fn quest_label(id: &str, quest: &Value) -> String {
+  let title = quest
+    .get("title")
+    .and_then(Value::as_str)
+    .map(str::trim)
+    .filter(|title| !title.is_empty())
+    .unwrap_or(id);
+  match quest.get("status").and_then(Value::as_str) {
+    Some("Success") => format!("[x] {title} ({id})"),
+    Some("Failure") => format!("[ ] ~~{title} ({id})~~"),
+    _ => {
+      let objectives = quest.get("objectives").and_then(Value::as_array);
+      let total = objectives.map_or(0, |objs| objs.len());
+      let completed = objectives.map_or(0, |objs| {
+        objs.iter().filter(|obj| obj.get("status").and_then(Value::as_str) == Some("Success")).count()
+      });
+      format!("[ ] {title} ({id}, {} outstanding objectives, {completed} completed)", total - completed)
+    }
+  }
+}
+
+/// Checkbox symbol of a quest objective's status.
+fn objective_symbol(status: Option<&str>) -> &'static str {
+  match status {
+    Some("Success") => "\u{2611}",
+    Some("Failure") => "\u{2612}",
+    _ => "\u{2610}",
+  }
+}
+
+/// One quest in the sidebar quest book: an editable title & status plus its
+/// objectives (each objective's label is editable; its status is shown as a
+/// checkbox symbol).
+#[derive(Props, Clone, PartialEq)]
+struct QuestNodeProps {
+  id: String,
+  quest: Value,
+  editable: bool,
+  editing: Signal<EditingLeaf>,
+  on_commit: EventHandler<(StatePath, String)>,
+}
+
+#[component]
+fn QuestNode(props: QuestNodeProps) -> Element {
+  let QuestNodeProps { id, quest, editable, editing, on_commit } = props;
+  let label = quest_label(&id, &quest);
+  let title = quest.get("title").and_then(Value::as_str).unwrap_or_default();
+  let status = quest.get("status").and_then(Value::as_str).unwrap_or("Pending");
+  let objectives: Vec<Value> = quest
+    .get("objectives")
+    .and_then(Value::as_array)
+    .cloned()
+    .unwrap_or_default();
+
+  rsx! {
+    Collapsible { label,
+      div { class: "flex flex-col gap-1",
+        div { class: "flex flex-col gap-0.5",
+          span { class: "text-nc-label text-xs", "Title" }
+          { editable_leaf(
+              vec!["quests".to_string(), id.clone(), "title".to_string()],
+              &Value::String(title.to_string()),
+              editable,
+              editing,
+              on_commit,
+          ) }
+        }
+        div { class: "flex flex-col gap-0.5",
+          span { class: "text-nc-label text-xs", "Status" }
+          { editable_leaf(
+              vec!["quests".to_string(), id.clone(), "status".to_string()],
+              &Value::String(status.to_string()),
+              editable,
+              editing,
+              on_commit,
+          ) }
+        }
+        for (idx, objective) in objectives.iter().enumerate() {
+          div { class: "flex flex-row items-baseline gap-1",
+            span { class: "flex-none text-nc-label text-xs", { objective_symbol(objective.get("status").and_then(Value::as_str)) } }
+            { editable_leaf(
+                vec![
+                  "quests".to_string(),
+                  id.clone(),
+                  "objectives".to_string(),
+                  idx.to_string(),
+                  "label".to_string(),
+                ],
+                &Value::String(objective.get("label").and_then(Value::as_str).unwrap_or_default().to_string()),
+                editable,
+                editing,
+                on_commit,
+            ) }
+          }
+        }
+      }
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -437,6 +564,39 @@ mod tests {
     assert_eq!(node_label("npc-3", &json!({"apparel": "cloak"})), "npc-3");
     assert_eq!(node_label("npc-4", &json!({"name": "  "})), "npc-4");
     assert_eq!(node_label("idx", &json!([1, 2])), "idx");
+  }
+
+  #[test]
+  fn ordered_quests_sorts_numerically() {
+    let quests = serde_json::Map::from_iter([
+      ("quest-10".to_string(), json!({"title": "ten"})),
+      ("quest-2".to_string(), json!({"title": "two"})),
+      ("quest-1".to_string(), json!({"title": "one"})),
+    ]);
+    let ids: Vec<String> = ordered_quests(quests).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, ["quest-1", "quest-2", "quest-10"]);
+  }
+
+  #[test]
+  fn quest_label_mirrors_engine_rendering() {
+    let pending = json!({
+      "title": "The Lost Map",
+      "objectives": [
+        {"label": "find the map", "status": "Success"},
+        {"label": "decode it", "status": "Pending"},
+      ],
+      "status": "Pending",
+    });
+    assert_eq!(quest_label("quest-1", &pending), "[ ] The Lost Map (quest-1, 1 outstanding objectives, 1 completed)");
+
+    let success = json!({"title": "Done", "status": "Success"});
+    assert_eq!(quest_label("quest-2", &success), "[x] Done (quest-2)");
+
+    let failure = json!({"title": "Botched", "status": "Failure"});
+    assert_eq!(quest_label("quest-3", &failure), "[ ] ~~Botched (quest-3)~~");
+
+    // Empty titles fall back to the unique ID; unknown statuses read as pending.
+    assert_eq!(quest_label("quest-4", &json!({"title": "  "})), "[ ] quest-4 (quest-4, 0 outstanding objectives, 0 completed)");
   }
 
   #[test]

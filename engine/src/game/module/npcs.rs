@@ -9,7 +9,7 @@ use crate::error::EngineError;
 use crate::game::module::GameStateView;
 use crate::game::state::GameState;
 use crate::markdown::BulletList;
-use crate::util::{CowExt, IntoKeypath};
+use crate::util::{CowExt, IntoKeypath, next_id};
 use crate::util::prompting::{PromptFormatter, PromptifyResult};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -45,18 +45,6 @@ impl NpcsModule {
   /// unique ID.
   async fn read_view(view: &GameStateView) -> Result<BTreeMap<String, NpcDescriptor>, EngineError> {
     Ok(Self::assemble(view.get_all().await?))
-  }
-
-  /// Derive the next unique NPC ID (`npc-{n}`) from the existing state
-  /// keys. Deterministic by construction: replaying a session re-dispatches
-  /// recorded tool calls, which must regenerate the very same IDs — random
-  /// IDs would diverge from those the agent recorded in follow-up calls.
-  fn next_id(existing: impl Iterator<Item = String>) -> String {
-    let max = existing
-      .filter_map(|key| key.strip_prefix("npc-")?.parse::<u64>().ok())
-      .max()
-      .unwrap_or(0);
-    format!("npc-{}", max + 1)
   }
 
   pub async fn context(&self, state: GameState, f: &mut PromptFormatter) -> PromptifyResult {
@@ -141,7 +129,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
       }
     }
 
-    let id: Cow<str> = Self::next_id(npcs.into_keys()).into();
+    let id: Cow<str> = next_id("npc", npcs.keys().map(String::as_str)).into();
     state.set(&[id.borrowed(), "name".into()], &name).await?;
     for (field, value) in [
       ("personality", personality),
