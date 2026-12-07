@@ -47,27 +47,31 @@ impl LocationsModule {
   async fn read_view(view: &GameStateView) -> Result<BTreeMap<String, LocationDescriptor>, EngineError> {
     Ok(Self::assemble(view.get_all().await?))
   }
+}
 
-  pub async fn context(&self, state: GameState, f: &mut PromptFormatter) -> PromptifyResult {
-    let locations = Self::read(&state)
-      .await
-      .map_err(|err| crate::util::prompting::PromptifyError::generic(err.to_string()))?;
-    if locations.is_empty() {
-      return Ok(());
-    }
-
-    f.titleline(2, "Locations")?;
-    for (key, location) in &locations {
-      f.titleline(3, &location.name)?;
-      f.writeline(&format!("Unique ID: {key}"))?;
-
-      if !location.description.trim().is_empty() {
-        f.write("Description: ")?;
-        f.writeline(&location.description)?;
+impl super::IGameplayModule for LocationsModule {
+  fn context(&self, state: GameState, f: &mut PromptFormatter) -> impl Future<Output = PromptifyResult> {
+    async move {
+      let locations = Self::read(&state)
+        .await
+        .map_err(|err| crate::util::prompting::PromptifyError::generic(err.to_string()))?;
+      if locations.is_empty() {
+        return Ok(());
       }
-    }
 
-    Ok(())
+      f.titleline(2, "Locations")?;
+      for (key, location) in &locations {
+        f.titleline(3, &location.name)?;
+        f.writeline(&format!("Unique ID: {key}"))?;
+
+        if !location.description.trim().is_empty() {
+          f.write("Description: ")?;
+          f.writeline(&location.description)?;
+        }
+      }
+
+      Ok(())
+    }
   }
 }
 
@@ -444,6 +448,7 @@ impl<'a> IntoKeypath for LocationsKeypath<'a> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::game::module::IGameplayModule;
   use crate::game::state::GameState;
 
   fn state() -> GameState {

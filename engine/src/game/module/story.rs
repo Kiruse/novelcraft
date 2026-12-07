@@ -123,86 +123,86 @@ impl StoryModule {
     });
     ordered
   }
+}
 
-  /// Render the agent-facing context: the quest book, the legacy timeline,
-  /// the rolling story summary and the chapter history with each closed
-  /// chapter's summary. The story premise is NOT part of this — the engine
-  /// injects it from the session's exposition into the system prompt.
-  pub async fn context(&self, state: GameState, f: &mut PromptFormatter) -> PromptifyResult {
-    let Some(module) = state.get(Self::ID.into()) else { return Ok(()) };
-    let tasks = module.get::<String>(&StoryKeypath::TasksDeprecated.into_keypath())
-      .await
-      .transpose()
-      .map_err(|err| PromptifyError::generic(err.to_string()))?
-      .unwrap_or_default()
-      .trim()
-      .to_string();
-    let mut story = Self::read(&state).await
-      .map_err(|err| PromptifyError::generic(err.to_string()))?;
+impl super::IGameplayModule for StoryModule {
+  fn context(&self, state: GameState, f: &mut PromptFormatter) -> impl Future<Output = PromptifyResult> {
+    async move {
+      let Some(module) = state.get(Self::ID.into()) else { return Ok(()) };
+      let tasks = module.get::<String>(&StoryKeypath::TasksDeprecated.into_keypath())
+        .await
+        .transpose()
+        .map_err(|err| PromptifyError::generic(err.to_string()))?
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+      let mut story = Self::read(&state).await
+        .map_err(|err| PromptifyError::generic(err.to_string()))?;
 
-    if !tasks.is_empty() {
-      f.titleline(2, "Task List")?;
-      f.writeline(&tasks)?;
-    }
+      if !tasks.is_empty() {
+        f.titleline(2, "Task List")?;
+        f.writeline(&tasks)?;
+      }
 
-    let quests = std::mem::take(&mut story.quests);
-    if !quests.is_empty() {
-      f.titleline(2, "Quest Book")?;
-      for (id, quest) in Self::ordered_quests(quests) {
-        match quest.status {
-          QuestStatus::Pending => {
-            let n_pending = quest.objectives
-              .iter()
-              .filter(|obj| matches!(obj.status, QuestStatus::Pending))
-              .count();
-            f.writeline(&format!(
-              "[ ] {} (ID: {id}, {} outstanding objectives, {} completed)",
-              quest.title,
-              n_pending,
-              quest.objectives.len() - n_pending,
-            ))?;
-          }
-          QuestStatus::Success => {
-            f.write("[x] ")?;
-            f.write(&quest.title)?;
-            f.write(" (ID: ")?;
-            f.write(&id)?;
-            f.writeline(")")?;
-          }
-          QuestStatus::Failure => {
-            f.write("[ ] ~~")?;
-            f.write(&quest.title)?;
-            f.write(" (ID: ")?;
-            f.write(&id)?;
-            f.write(")")?;
-            f.writeline("~~")?;
+      let quests = std::mem::take(&mut story.quests);
+      if !quests.is_empty() {
+        f.titleline(2, "Quest Book")?;
+        for (id, quest) in Self::ordered_quests(quests) {
+          match quest.status {
+            QuestStatus::Pending => {
+              let n_pending = quest.objectives
+                .iter()
+                .filter(|obj| matches!(obj.status, QuestStatus::Pending))
+                .count();
+              f.writeline(&format!(
+                "[ ] {} (ID: {id}, {} outstanding objectives, {} completed)",
+                quest.title,
+                n_pending,
+                quest.objectives.len() - n_pending,
+              ))?;
+            }
+            QuestStatus::Success => {
+              f.write("[x] ")?;
+              f.write(&quest.title)?;
+              f.write(" (ID: ")?;
+              f.write(&id)?;
+              f.writeline(")")?;
+            }
+            QuestStatus::Failure => {
+              f.write("[ ] ~~")?;
+              f.write(&quest.title)?;
+              f.write(" (ID: ")?;
+              f.write(&id)?;
+              f.write(")")?;
+              f.writeline("~~")?;
+            }
           }
         }
       }
-    }
 
-    if !story.summary_deprecated.trim().is_empty() {
-      f.titleline(2, "Rolling summary")?;
-      f.writeline(&story.summary_deprecated)?;
-    }
+      if !story.summary_deprecated.trim().is_empty() {
+        f.titleline(2, "Rolling summary")?;
+        f.writeline(&story.summary_deprecated)?;
+      }
 
-    if !story.chapters.is_empty() {
-      f.titleline(2, "Chapters")?;
-      for (i, chapter) in story.chapters.iter().enumerate() {
-        if chapter.title.trim().is_empty() {
-          f.writeline(&format!("Chapter {}: current chapter, in progress", i + 1))?;
-          f.writeline("Notes so far:")?;
-          f.writeline(&chapter.notes)?;
-          continue;
-        }
-        f.titleline(3, &format!("Chapter {}: {}", i + 1, chapter.title))?;
-        if !chapter.summary.trim().is_empty() {
-          f.writeline(&chapter.summary)?;
+      if !story.chapters.is_empty() {
+        f.titleline(2, "Chapters")?;
+        for (i, chapter) in story.chapters.iter().enumerate() {
+          if chapter.title.trim().is_empty() {
+            f.writeline(&format!("Chapter {}: current chapter, in progress", i + 1))?;
+            f.writeline("Notes so far:")?;
+            f.writeline(&chapter.notes)?;
+            continue;
+          }
+          f.titleline(3, &format!("Chapter {}: {}", i + 1, chapter.title))?;
+          if !chapter.summary.trim().is_empty() {
+            f.writeline(&chapter.summary)?;
+          }
         }
       }
-    }
 
-    Ok(())
+      Ok(())
+    }
   }
 }
 
@@ -728,6 +728,7 @@ impl IntoKeypath for StoryKeypath {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::game::module::IGameplayModule;
 
   fn state() -> GameState {
     GameState::new(Default::default(), vec![StoryModule::ID.to_string()], None).unwrap()

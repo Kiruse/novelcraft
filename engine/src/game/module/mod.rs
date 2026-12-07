@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
-use kiruklaw_agent_loop::{AgentToolset, OpenAiCompatible, Toolset};
+use kiruklaw_agent_loop::{AgentToolset, Toolset};
 use serde::{Deserialize, Serialize};
 
 use crate::error::EngineError;
+use crate::game::engine::ModelProvider;
 use crate::game::profile::ProfileV1;
 use crate::game::state::{GameState, GameStateView};
 use crate::util::prompting::{PromptFormatter, PromptifyResult};
@@ -62,14 +63,17 @@ impl GameplayModule {
     }
   }
 
+  // FIXME: module initialization should happen on stories that have 0 turns
   pub async fn init(
     &self,
-    ctx: &mut GameplayModuleInitContext<'_>,
-    model: &impl OpenAiCompatible,
+    ctx: &GameplayModuleInitContext<'_>,
+    model_provider: &impl ModelProvider,
   ) -> Result<(), EngineError> {
     match self {
-      Self::Player(module) => module.init(ctx, model).await,
-      _ => Ok(()),
+      Self::Locations(module) => module.init(ctx, model_provider).await,
+      Self::Npcs(module)      => module.init(ctx, model_provider).await,
+      Self::Player(module)    => module.init(ctx, model_provider).await,
+      Self::Story(module)     => module.init(ctx, model_provider).await,
     }
   }
 
@@ -95,6 +99,20 @@ impl GameplayModule {
       Self::Story(module)     => Box::new(module),
     })
   }
+}
+
+pub(crate) trait IGameplayModule {
+  /// Optional module initialization
+  #[allow(unused)]
+  fn init(
+    &self,
+    ctx: &GameplayModuleInitContext<'_>,
+    model_provider: &impl ModelProvider,
+  ) -> impl Future<Output = Result<(), EngineError>> {
+    async { Ok(()) }
+  }
+
+  fn context(&self, state: GameState, f: &mut PromptFormatter) -> impl Future<Output = PromptifyResult>;
 }
 
 #[derive(Debug)]

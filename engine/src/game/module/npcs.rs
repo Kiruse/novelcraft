@@ -46,37 +46,41 @@ impl NpcsModule {
   async fn read_view(view: &GameStateView) -> Result<BTreeMap<String, NpcDescriptor>, EngineError> {
     Ok(Self::assemble(view.get_all().await?))
   }
+}
 
-  pub async fn context(&self, state: GameState, f: &mut PromptFormatter) -> PromptifyResult {
-    let npcs = Self::read(&state)
-      .await
-      .map_err(|err| crate::util::prompting::PromptifyError::generic(err.to_string()))?;
-    if npcs.is_empty() {
-      return Ok(());
+impl super::IGameplayModule for NpcsModule {
+  fn context(&self, state: GameState, f: &mut PromptFormatter) -> impl Future<Output = PromptifyResult> {
+    async move {
+      let npcs = Self::read(&state)
+        .await
+        .map_err(|err| crate::util::prompting::PromptifyError::generic(err.to_string()))?;
+      if npcs.is_empty() {
+        return Ok(());
+      }
+
+      f.titleline(2, "NPCs")?;
+      for (key, npc) in &npcs {
+        f.titleline(3, &npc.name)?;
+        f.writeline(&format!("Unique ID: {key}"))?;
+
+        if !npc.personality.trim().is_empty() {
+          f.write("Personality: ")?;
+          f.writeline(&npc.personality)?;
+        }
+
+        if !npc.physique.trim().is_empty() {
+          f.write("Physique: ")?;
+          f.writeline(&npc.physique)?;
+        }
+
+        if !npc.apparel.trim().is_empty() {
+          f.write("Apparel: ")?;
+          f.writeline(&npc.apparel)?;
+        }
+      }
+
+      Ok(())
     }
-
-    f.titleline(2, "NPCs")?;
-    for (key, npc) in &npcs {
-      f.titleline(3, &npc.name)?;
-      f.writeline(&format!("Unique ID: {key}"))?;
-
-      if !npc.personality.trim().is_empty() {
-        f.write("Personality: ")?;
-        f.writeline(&npc.personality)?;
-      }
-
-      if !npc.physique.trim().is_empty() {
-        f.write("Physique: ")?;
-        f.writeline(&npc.physique)?;
-      }
-
-      if !npc.apparel.trim().is_empty() {
-        f.write("Apparel: ")?;
-        f.writeline(&npc.apparel)?;
-      }
-    }
-
-    Ok(())
   }
 }
 
@@ -499,6 +503,7 @@ impl<'a> IntoKeypath for NpcsKeypath<'a> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::game::module::IGameplayModule;
   use crate::game::state::GameState;
 
   fn state() -> GameState {
