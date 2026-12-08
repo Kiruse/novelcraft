@@ -21,7 +21,7 @@ use crate::game::state::GameState;
 use crate::game::state::Snapshot;
 use crate::game::turns::TurnV2;
 use crate::util::fs::{deserialize, serialize};
-use crate::util::{IntoKeypath, deserialize_timestamp, discard_channel, collect_owned_keypath, serialize_timestamp};
+use crate::util::{IntoKeypath, deserialize_timestamp, collect_owned_keypath, serialize_timestamp};
 use crate::util::prompting::{PromptFormatter, PromptifyResult};
 
 /// The complete persisted state of a session, stored as a single file
@@ -535,7 +535,7 @@ pub(crate) async fn summarize(
     // The summarizer is a one-shot call — no reasoning requested.
     None,
     &empty_headers(),
-    discard_channel(),
+    async |_| Ok(()),
   ).await?;
 
   let ConversationMessage::Assistant { content, .. } = msg else { unreachable!() };
@@ -817,6 +817,16 @@ mod tests {
     assert_eq!(story.chapters[0].title, "The Long Road");
     assert_eq!(story.chapters[0].summary, "The party met a merchant.");
     assert_eq!(story.chapters[1], ChapterV2::default());
+  }
+
+  #[tokio::test]
+  async fn tool_dispatch_marks_module_dirty() {
+    let session = SessionV2::default();
+    // Consume the fresh-state dirty flag, then prove a dispatched tool call
+    // re-dirties the module — the module-context cache refresh relies on it.
+    assert!(session.gamestate.mark_clean("story".into()).unwrap());
+    story_tool(&session, "note_events", r#"{"notes":"- met a merchant"}"#).await;
+    assert!(session.gamestate.mark_clean("story".into()).unwrap());
   }
 
   /// Dispatch a story-module tool call through the public module handler,

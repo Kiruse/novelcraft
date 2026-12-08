@@ -1,12 +1,14 @@
 use std::borrow::Cow;
+use std::cell::UnsafeCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
 
 use itertools::Itertools;
-use kiruklaw_agent_loop::{AgentLoop, AgentMessageChunk, ContextProvider, Conversation, ConversationMessage, OpenAiCompatible, OpenAiRole};
+use kiruklaw_agent_loop::{AgentLoop, AgentLoopDriver, AgentMessageChunk, Conversation, ConversationMessage, OpenAiCompatible, OpenAiRole, Toolset};
 use kiruklaw_agent_loop::openai::OpenAiReasoningConfig;
+use kiruklaw_agent_loop::prompt::AgentLoopResponse;
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::Sender;
@@ -19,7 +21,7 @@ use crate::game::profile::ProfileV1;
 use crate::game::session::SessionV2;
 use crate::game::state::{GameState, GameStateView};
 use crate::game::turns::{TurnUsage, TurnV2};
-use crate::util::{CowExt, IntoKeypath, Keypath};
+use crate::util::{CowExt, IntoKeypath, Keypath, generate_run_id};
 use crate::util::prompting::{PromptFormatter, Promptify};
 
 /// Per-turn system message injected immediately before the latest user
@@ -364,19 +366,9 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
       ..Default::default()
     }).await?;
 
-    let mut conv = self.conversation(&modids)?;
+    let conv = self.conversation(&modids)?;
     let prev_msg_len = conv.messages.len();
-    let gamestate = self.gamestate()?;
-
-    let response = self.agent_loop
-      .as_mut()
-      .unwrap()
-      .run(
-        &self.config.get_model(ModelPurpose::DungeonMaster),
-        ContextProvider::factory(|toolset, _| Ok(gamestate.view(toolset.name().to_string()))),
-        &mut conv,
-        sender,
-      ).await?;
+    let (conv, response) = self.run_agent_loop(conv, sender).await?;
 
     self.session_mut()?.update_turn(|mut turn| {
       turn.assimilate(&conv.messages[prev_msg_len..])?;
@@ -413,19 +405,9 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
       Ok(turn)
     }).await?;
 
-    let mut conv = self.conversation(&modids)?;
+    let conv = self.conversation(&modids)?;
     let prev_msg_len = conv.messages.len();
-    let gamestate = self.gamestate()?;
-
-    let response = self.agent_loop
-      .as_mut()
-      .unwrap()
-      .run(
-        &self.config.get_model(ModelPurpose::DungeonMaster),
-        ContextProvider::factory(|toolset, _| Ok(gamestate.view(toolset.name().to_string()))),
-        &mut conv,
-        sender,
-      ).await?;
+    let (conv, response) = self.run_agent_loop(conv, sender).await?;
 
     self.session_mut()?.update_turn(|mut turn| {
       turn.assimilate(&conv.messages[prev_msg_len..])?;
@@ -439,6 +421,27 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     self.summarize_chapters_if_due().await;
     self.compress_memory_if_due().await;
     Ok(())
+  }
+
+  /// Run the DM agent loop against the given conversation, streaming chunks
+  /// to `sender`. Returns the loop-updated conversation — assimilated into
+  /// the last turn by the callers — and the loop's usage response.
+  async fn run_agent_loop(
+    &mut self,
+    conv: Conversation,
+    sender: Sender<AgentMessageChunk>,
+  ) -> Result<(Conversation, AgentLoopResponse), EngineError> {
+    let gamestate = self.gamestate()?;
+
+    let mut agent_loop = self.agent_loop
+      .take()
+      .expect("agent loop is built whenever a session is set");
+
+    let mut driver = RunDriver::new(self, gamestate, conv, sender);
+    let response = agent_loop.run(&mut driver).await;
+    let conversation = driver.into_conversation();
+    self.agent_loop = Some(agent_loop);
+    Ok((conversation, response?))
   }
 
   /// Fork this session from the given retained turn index, deleting all
@@ -539,8 +542,12 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     session.summarize_closed_chapters(&model).await;
   }
 
-  async fn refresh_module_context_cache(&mut self, modids: &[Cow<'_, str>]) -> Result<(), EngineError> {
+  /// Refresh the module-context cache: re-render the context of every
+  /// module whose state is dirty (or whose context is uncached), marking it
+  /// clean. Returns whether any context was re-rendered.
+  async fn refresh_module_context_cache(&mut self, modids: &[Cow<'_, str>]) -> Result<bool, EngineError> {
     let gamestate = self.gamestate()?;
+    let mut refreshed = false;
     for modid in modids {
       let dirty = gamestate.mark_clean(modid.borrowed())? ||
         !self.module_context_cache.contains_key(modid.as_ref());
@@ -548,9 +555,10 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
         let mut f2 = PromptFormatter::new();
         module.context(gamestate.clone(), &mut f2).await?;
         self.module_context_cache.insert(modid.clone().into_owned(), f2.finish());
+        refreshed = true;
       }
     }
-    Ok(())
+    Ok(refreshed)
   }
 
   fn system_prompt_msg(&self, modids: &[Cow<'_, str>]) -> Result<ConversationMessage, EngineError> {
@@ -605,10 +613,97 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
   }
 }
 
+/// Per-run driver handed to [`AgentLoop::run`]: owns the conversation,
+/// streams chunks to the caller's channel, resolves tool contexts against
+/// the session's gamestate, rebuilds the module contexts between iterations
+/// and attaches the NovelCraft API headers to every request.
+struct RunDriver<'a, C: ConfigProvider + ModelProvider> {
+  engine: &'a mut NovelCraftEngine<C>,
+  gamestate: GameState,
+  conversation: UnsafeCell<Conversation>,
+  sender: Sender<AgentMessageChunk>,
+  /// Freshly generated [AgentLoop::run] session ID (`x-chat-session`).
+  run_id: String,
+}
+
+impl<'a, C: ConfigProvider + ModelProvider> RunDriver<'a, C> {
+  fn new(
+    engine: &'a mut NovelCraftEngine<C>,
+    gamestate: GameState,
+    conversation: Conversation,
+    sender: Sender<AgentMessageChunk>,
+  ) -> Self {
+    Self {
+      engine,
+      gamestate,
+      conversation: UnsafeCell::new(conversation),
+      sender,
+      run_id: generate_run_id(),
+    }
+  }
+
+  /// Take the loop-updated conversation back out of the driver.
+  fn into_conversation(self) -> Conversation {
+    self.conversation.into_inner()
+  }
+}
+
+impl<C: ConfigProvider + ModelProvider> AgentLoopDriver<GameStateView> for RunDriver<'_, C> {
+  /// Re-render the module contexts of any dirty module — e.g. one mutated
+  /// by the previous iteration's tool calls — and rebuild the system prompt
+  /// so the agent sees its own latest tool effects. No-op when nothing is
+  /// dirty (the initial contexts were rendered by [NovelCraftEngine::prompt]
+  /// before the loop started).
+  async fn begin_iteration(&mut self, _step: u8) -> anyhow::Result<()> {
+    let modids = self.engine.module_ids();
+    let modids = modids.into_keypath();
+    if self.engine.refresh_module_context_cache(&modids).await? {
+      let system = self.engine.system_prompt_msg(&modids)?;
+      // The conversation always opens with the system prompt built by
+      // [NovelCraftEngine::conversation].
+      self.conversation_mut().messages[0] = system;
+    }
+    Ok(())
+  }
+
+  fn model(&self) -> impl OpenAiCompatible {
+    self.engine.config.get_model(ModelPurpose::DungeonMaster)
+  }
+
+  fn conversation_mut(&self) -> &mut Conversation {
+    // SAFETY: `AgentLoop::run` borrows the conversation transiently, one
+    // statement at a time, never across an await point — the same pattern
+    // kiruklaw's own test driver relies on.
+    unsafe { &mut *self.conversation.get() }
+  }
+
+  fn tool_context(&self, toolset: &Toolset<GameStateView>, _tool: &str) -> Result<GameStateView, anyhow::Error> {
+    Ok(self.gamestate.view(toolset.name().to_string()))
+  }
+
+  async fn handle_chunk(&self, chunk: AgentMessageChunk) -> anyhow::Result<()> {
+    self.sender.send(chunk).await.map_err(|err| anyhow::anyhow!(err.to_string()))
+  }
+
+  /// NovelCraft attribution headers: a fresh run ID per [AgentLoop::run]
+  /// call, plus OpenRouter-style app identification.
+  fn additional_headers(&self, _step: u8) -> impl Iterator<Item = (Cow<'_, str>, Cow<'_, str>)> {
+    [
+      ("x-chat-session", self.run_id.as_str()),
+      ("http-referer", "https://novelcraft.quest"),
+      ("x-openrouter-title", "NovelCraft.Quest"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (Cow::Borrowed(name), Cow::Borrowed(value)))
+  }
+}
+
 /// A simple trait to provide the [NovelCraftEngine] with models for a
 /// specific [ModelPurpose].
 pub trait ModelProvider {
-  fn get_model(&self, purpose: ModelPurpose) -> impl OpenAiCompatible;
+  type Model: OpenAiCompatible + Clone;
+
+  fn get_model(&self, purpose: ModelPurpose) -> Self::Model;
 }
 
 /// Resolves a [ModelConfig] into an [OpenAiCompatible] model the engine
@@ -617,12 +712,15 @@ pub trait ModelProvider {
 /// the GUI's provider (see `gui/src/config.rs`) replaces it with the
 /// signed-in account's session token.
 impl ModelProvider for NovelCraftConfig {
-  fn get_model(&self, purpose: ModelPurpose) -> impl OpenAiCompatible {
+  type Model = EngineModel;
+
+  fn get_model(&self, purpose: ModelPurpose) -> Self::Model {
     EngineModel(self.models_or_default()[purpose].clone())
   }
 }
 
-struct EngineModel(ModelConfig);
+#[derive(Clone)]
+pub struct EngineModel(ModelConfig);
 
 impl OpenAiCompatible for EngineModel {
   fn base_url(&self) -> Cow<'_, str> {
@@ -684,7 +782,7 @@ fn build_agent_loop(
         .values()
         .map(|m| m.clone().toolset())
     )
-    .with_session_header("x-chat-session"))
+  )
 }
 
 /// Context-window fill of the last completed turn (see

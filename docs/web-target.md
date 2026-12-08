@@ -100,8 +100,7 @@ always check the console after a repro.
 Also mind wasm-hostile constructs, which panic at runtime on the web:
 
 - **`tokio::spawn`** — there is no tokio runtime; dioxus tasks run on the
-  JS microtask queue. Use `wasm_bindgen_futures::spawn_local` (see
-  `util::discard_channel`, which cfg-splits the drainer).
+  JS microtask queue. Use `wasm_bindgen_futures::spawn_local`.
 - **`tokio::time` & `std::time::Instant`** — both panic on wasm ("time not
   implemented on this platform"): there is no timer driver and std has no
   clock. GUI code sleeps via `crate::time::sleep` (tokio native / gloo

@@ -13,7 +13,7 @@ use crate::comps::{
 use crate::comps::buttons::NavBack;
 use crate::comps::quills::QuillsBox;
 use crate::engine;
-use crate::modules::{module_context, EditingLeaf, StatePath};
+use crate::modules::{module_context, remove_path, EditingLeaf, StatePath};
 use crate::state::{Query, StreamState, CONTEXT_USAGE, PREMISE_PAGE, PROFILES, REASONING, SESSION, STREAM, TURN, TURN_INDEX};
 
 /// Swipe distance (in logical pixels) required to flip to the adjacent page.
@@ -610,7 +610,14 @@ fn Sidebar() -> Element {
                   let commit_state = state.clone();
                   let on_commit = EventHandler::new(move |(path, value): (StatePath, String)| {
                     let ctx = module_context(&commit_id);
-                    let new_state = ctx.edit(&commit_state, &path, value.clone());
+                    // An empty value mirrors the engine's manual-edit
+                    // semantics: the field (or indexed array item) is
+                    // removed — later array items shift up.
+                    let new_state = if value.is_empty() {
+                      remove_path(&commit_state, &path)
+                    } else {
+                      ctx.edit(&commit_state, &path, value.clone())
+                    };
                     module_states.write().insert(commit_id.clone(), Ok(new_state.clone()));
                     let mut keypath = vec![commit_id.clone()];
                     keypath.extend(path);

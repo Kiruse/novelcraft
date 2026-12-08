@@ -212,6 +212,8 @@ impl ModuleState {
   }
 
   /// Remove the value at the given keypath. Missing keys are ignored.
+  /// Marks the module dirty so its agent-facing context re-renders on the
+  /// next prompt.
   pub async fn remove(&self, keypath: Keypath<'_>) -> Result<(), EngineError> {
     if keypath.is_empty() {
       return Err(EngineError::input("empty keypath"));
@@ -225,12 +227,15 @@ impl ModuleState {
         .ok_or_else(|| EngineError::state(format!("not a JSON object at {}", keypath[..=i].join("."))))?;
     }
     curr.remove(keypath.last().expect("non-empty keypath").as_ref());
+    self.dirty.store(true, Ordering::Release);
     Ok(())
   }
 
   /// Set a value at the given keypath. Missing keys along the path are
-  /// auto-created as JSON objects. Only the module itself is allowed to set
-  /// the value, exposed through the [GameStateView] struct.
+  /// auto-created as JSON objects. Marks the module dirty so its
+  /// agent-facing context re-renders on the next prompt. Only the module
+  /// itself is allowed to set the value, exposed through the [GameStateView]
+  /// struct.
   async fn set<T: Serialize>(&self, keypath: Keypath<'_>, value: &T) -> Result<(), EngineError> {
     if keypath.is_empty() {
       return Err(EngineError::input("empty keypath"));
@@ -243,6 +248,7 @@ impl ModuleState {
     for (i, keypart) in keypath.iter().enumerate() {
       if i + 1 == keypath.len() {
         curr.insert(keypart.clone().into_owned(), value);
+        self.dirty.store(true, Ordering::Release);
         return Ok(());
       }
       if !curr.get(keypart.as_ref()).is_some_and(|v| v.is_object()) {
@@ -551,6 +557,25 @@ mod tests {
 
     state.replay(&modules(), &[turn]).await.unwrap();
     assert_eq!(timeline(&state).await.unwrap(), "- [ ] done");
+  }
+
+  #[tokio::test]
+  async fn set_and_remove_mark_module_dirty() {
+    let state = GameState::new(Default::default(), vec!["story".to_string()], None).unwrap();
+    let view = state.view("story".to_string());
+
+    // Freshly built states start dirty; consume that flag.
+    assert!(state.mark_clean("story".into()).unwrap());
+    assert!(!state.mark_clean("story".into()).unwrap());
+
+    // A tool-style write re-dirties the module so its context re-renders.
+    view.set(&["tasks".into()], &"- [ ] find a map".to_string()).await.unwrap();
+    assert!(state.mark_clean("story".into()).unwrap());
+    assert!(!state.mark_clean("story".into()).unwrap());
+
+    // So does a removal.
+    view.remove(&["tasks".into()]).await.unwrap();
+    assert!(state.mark_clean("story".into()).unwrap());
   }
 
   #[tokio::test]

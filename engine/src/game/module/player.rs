@@ -6,7 +6,7 @@ use crate::error::EngineError;
 use crate::game::engine::ModelProvider;
 use crate::game::module::{GameStateView, GameplayModuleInitContext};
 use crate::game::state::{GameState, ModuleState};
-use crate::util::{IntoKeypath, discard_channel};
+use crate::util::IntoKeypath;
 use crate::util::prompting::{PromptFormatter, Promptify, PromptifyResult};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -42,7 +42,7 @@ impl super::IGameplayModule for PlayerModule {
           ],
           None,
           &empty_headers(),
-          discard_channel(),
+          async |_| Ok(()),
         ).await?;
         let ConversationMessage::Assistant { content, .. } = msg else { unreachable!() };
         ctx.state.set(&PlayerKeypath::Apparel.into_keypath(), &content.trim()).await?;

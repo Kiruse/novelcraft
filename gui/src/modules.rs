@@ -143,25 +143,30 @@ fn node_label(key: &str, value: &Value) -> String {
 }
 
 /// A collapsible node header: a `▾/▸` toggle button (collapsed by default)
-/// revealing its children when open.
+/// revealing its children when open. An optional `action` element (e.g. a
+/// delete button) is rendered at the far right of the header row.
 #[derive(Props, Clone, PartialEq)]
 struct CollapsibleProps {
   label: String,
   children: Element,
+  action: Option<Element>,
 }
 
 #[component]
 fn Collapsible(props: CollapsibleProps) -> Element {
-  let CollapsibleProps { label, children } = props;
+  let CollapsibleProps { label, children, action } = props;
   let mut open = use_signal(|| false);
 
   rsx! {
     div { class: "flex flex-col gap-1",
-      button {
-        class: "flex flex-row items-center gap-1 w-full text-left text-nc-label text-xs cursor-pointer hover:opacity-80",
-        onclick: move |_| open.toggle(),
-        span { class: "w-3 flex-none", { if *open.read() { "\u{25be}" } else { "\u{25b8}" } } }
-        span { { label } }
+      div { class: "flex flex-row items-center gap-1",
+        button {
+          class: "flex flex-row items-center gap-1 flex-1 min-w-0 text-left text-nc-label text-xs cursor-pointer hover:opacity-80",
+          onclick: move |_| open.toggle(),
+          span { class: "w-3 flex-none", { if *open.read() { "\u{25be}" } else { "\u{25b8}" } } }
+          span { { label } }
+        }
+        { action }
       }
       { open.read().then(move || rsx! {
           div { class: "flex flex-col gap-1 pl-3", { children } }
@@ -330,6 +335,41 @@ pub fn set_path(state: &Value, path: &[String], value: Value) -> Value {
   }
 }
 
+/// Remove the leaf at `path` from a state tree, mirroring the engine's
+/// manual-edit semantics for empty-string edits: decimal segments remove the
+/// indexed array item (shifting later items up), object keys remove the key.
+/// Out-of-bounds indices and missing keys are ignored.
+pub fn remove_path(state: &Value, path: &[String]) -> Value {
+  let Some(first) = path.first() else { return state.clone() };
+  match state {
+    Value::Array(items) => {
+      let idx: usize = first.parse().unwrap_or(usize::MAX);
+      let mut items = items.clone();
+      if path.len() == 1 {
+        if idx < items.len() {
+          items.remove(idx);
+        }
+      } else if let Some(item) = items.get_mut(idx) {
+        *item = remove_path(item, &path[1..]);
+      }
+      Value::Array(items)
+    }
+    Value::Object(map) => {
+      let mut map = map.clone();
+      if path.len() == 1 {
+        map.remove(first);
+      } else {
+        let child = map.get_mut(first);
+        if let Some(child) = child {
+          *child = remove_path(child, &path[1..]);
+        }
+      }
+      Value::Object(map)
+    }
+    _ => state.clone(),
+  }
+}
+
 // ── Story module ─────────────────────────────────────────────────────────────
 
 /// Custom renderer for the story module: tasks, rolling summary &
@@ -387,8 +427,31 @@ impl ModuleContext for StoryModuleContext {
               let title = chapter.get("title").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
               let notes = chapter.get("notes").and_then(Value::as_str).unwrap_or_default();
               let summary = chapter.get("summary").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+              // Deleting a chapter removes its array item, shifting all
+              // subsequent chapters up — the engine's empty-value edit
+              // semantics do exactly that.
+              let delete_path = vec!["chapters".to_string(), idx.to_string()];
               rsx! {
                 Collapsible { key: "{idx}", label: format!("Chapter {}", idx + 1),
+                  action: editable.then(move || rsx! {
+                    button {
+                      class: "flex-none p-1 cursor-pointer text-nc-text/40 hover:text-nc-dangerfg",
+                      title: "Delete chapter (later chapters shift up)",
+                      onclick: move |_| on_commit.call((delete_path.clone(), String::new())),
+                      svg {
+                        class: "w-3.5 h-3.5",
+                        view_box: "0 0 24 24",
+                        fill: "none",
+                        stroke: "currentColor",
+                        stroke_width: "2",
+                        stroke_linecap: "round",
+                        stroke_linejoin: "round",
+                        path { d: "M3 6h18" }
+                        path { d: "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" }
+                        path { d: "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" }
+                      }
+                    }
+                  }),
                   { title.map(|title| editable_leaf(
                       vec!["chapters".to_string(), idx.to_string(), "title".to_string()],
                       &Value::String(title.to_string()),
@@ -630,5 +693,22 @@ mod tests {
     let state = json!({"items": ["a"]});
     let updated = set_path(&state, &["items".to_string(), "5".to_string()], Value::String("x".into()));
     assert_eq!(updated, json!({"items": ["a"]}));
+  }
+
+  #[test]
+  fn remove_path_deletes_items_and_shifts_the_rest_up() {
+    let state = json!({"chapters": [{"title": "a"}, {"title": "b"}, {"title": "c"}]});
+    let updated = remove_path(&state, &["chapters".to_string(), "1".to_string()]);
+    assert_eq!(updated, json!({"chapters": [{"title": "a"}, {"title": "c"}]}));
+
+    // Object keys are removed outright.
+    let updated = remove_path(&json!({"a": "x", "b": "y"}), &["a".to_string()]);
+    assert_eq!(updated, json!({"b": "y"}));
+
+    // Out-of-bounds indices & missing keys are no-ops.
+    let state = json!({"chapters": [{"title": "a"}]});
+    assert_eq!(remove_path(&state, &["chapters".to_string(), "9".to_string()]), state);
+    assert_eq!(remove_path(&json!({}), &["chapters".to_string()]), json!({}));
+    assert_eq!(remove_path(&json!("str"), &["k".to_string()]), json!("str"));
   }
 }

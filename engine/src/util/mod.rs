@@ -3,7 +3,6 @@ use std::iter::Peekable;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serializer};
-use tokio::sync::mpsc::Sender;
 
 pub mod fs;
 pub mod prompting;
@@ -24,23 +23,6 @@ where D: Deserializer<'de>
     .to_utc())
 }
 
-/// A channel whose messages are silently drained in the background (e.g.
-/// LLM calls whose chunks nobody consumes). The drainer runs on tokio
-/// (native) or the JS microtask queue (web) — `tokio::spawn` would panic
-/// on wasm, where no tokio runtime exists.
-pub(crate) fn discard_channel<T: Send + 'static>() -> Sender<T> {
-  let (tx, mut rx) = tokio::sync::mpsc::channel(100);
-  #[cfg(not(target_arch = "wasm32"))]
-  tokio::spawn(async move {
-    while rx.recv().await.is_some() {}
-  });
-  #[cfg(target_arch = "wasm32")]
-  wasm_bindgen_futures::spawn_local(async move {
-    while rx.recv().await.is_some() {}
-  });
-  tx
-}
-
 /// Given our incrementing prefixed ID format `<prefix>-<id>`, strips the
 /// `prefix` & returns the `id: usize`.
 pub(crate) fn parse_prefix_id(str: &str, prefix: &str) -> Option<usize> {
@@ -48,6 +30,16 @@ pub(crate) fn parse_prefix_id(str: &str, prefix: &str) -> Option<usize> {
     .strip_prefix(prefix)
     .and_then(|s| s.strip_prefix('-'))
     .and_then(|s| s.parse().ok())
+}
+
+/// Generate a random 16-character chat session string for use with the
+/// X-Chat-Session header of our API (which supports at max 16 characters).
+pub(crate) fn generate_run_id() -> String {
+  let mut res = String::with_capacity(16);
+  for _ in 0..16 {
+    res.push(rand::random_range('a'..='z'));
+  }
+  res
 }
 
 /// Given our incremental prefixed ID format `<prefix>-<id>`, gets the next

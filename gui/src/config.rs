@@ -72,7 +72,9 @@ impl ConfigProvider for GuiConfig {
 }
 
 impl ModelProvider for GuiConfig {
-  fn get_model(&self, purpose: ModelPurpose) -> impl OpenAiCompatible {
+  type Model = Model;
+
+  fn get_model(&self, purpose: ModelPurpose) -> Self::Model {
     Model(self.base.models_or_default()[purpose].clone())
   }
 }
@@ -95,7 +97,8 @@ impl DerefMut for GuiConfig {
 /// assemble their data from across the app: the hosted inference host is
 /// the shared default host and the bearer is the signed-in account's
 /// access token, rotated once on a mid-run 401.
-struct Model(ModelConfig);
+#[derive(Clone)]
+pub struct Model(ModelConfig);
 
 impl OpenAiCompatible for Model {
   fn base_url(&self) -> Cow<'_, str> {

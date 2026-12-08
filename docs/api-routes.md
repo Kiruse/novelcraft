@@ -9,9 +9,9 @@ The engine crate (`novelcraft-engine`) owns the config, the active session, and 
 ### Capabilities
 
 - **Session management** — create, list (metadata-only), load, fork memory-managed sessions (`SessionV2`)
-- **Dungeon Master agent loop** — `prompt`/`rewrite` run a kiruklaw `AgentLoop` over the session's gameplay-module toolsets, streaming `AgentMessageChunk`s
+- **Dungeon Master agent loop** — `prompt`/`rewrite` run a kiruklaw `AgentLoop` over the session's gameplay-module toolsets through a per-run `RunDriver` (kiruklaw's `AgentLoopDriver` impl: owns the conversation, streams `AgentMessageChunk`s, resolves per-module `GameStateView` tool contexts, rebuilds the system prompt between iterations, attaches the `x-chat-session`/`http-referer`/`x-openrouter-title` request headers)
 - **Long-term memory** — rolling story summary compression (one-shot Summarizer call) + `StoryState` read model
-- **Config & profiles** — `NovelCraftConfig` incl. all profiles, persisted at `{configDir}/NovelCraft/config.json`. The GUI boots with `GuiConfig` (engine config + the GUI-owned `onboarded` flag) and resolves models for the engine via its `ModelProvider` impl — `Login` model variants assemble the hosted-inference endpoint & the signed-in account's token at request time
+- **Config & profiles** — `NovelCraftConfig` incl. all profiles, persisted at `{configDir}/NovelCraft/config.json`. The GUI boots with `GuiConfig` (engine config + the GUI-owned `onboarded` flag) and resolves models for the engine via its `ModelProvider` impl (`get_model` returns an owned `type Model: OpenAiCompatible + Clone`) — `Login` model variants assemble the hosted-inference endpoint & the signed-in account's token at request time
 - **Filesystem persistence** — JSON files only (see [Data Storage](./database-schema.md))
 
 ### Calling from the GUI
@@ -79,7 +79,7 @@ engine::save_config(config).await;
 | `GameState::replay(modules, turns)` | Re-apply every recorded tool call; errors on unknown module names |
 | `GameState::snapshot()` | Export all module states as a `Snapshot` (module ID → JSON object) |
 | `GameStateView::get(module, keypath)` | Typed read of a module's JSON state |
-| `GameStateView::set(keypath, value)` | Write module state (auto-creates missing keys along the keypath); the only write path, scoped to one module |
+| `GameStateView::set(keypath, value)` / `remove(keypath)` | Write / delete module state (writes auto-create missing keys along the keypath); the only write path, scoped to one module — successful writes & removals mark the module dirty so its agent-facing context re-renders |
 
 ## Gameplay Modules (`engine/src/game/module/`)
 
@@ -90,7 +90,7 @@ Each module is a `#[toolset(strip_suffix = "module")] impl AgentToolset<GameStat
 | `NpcsModule` | `npcs` | NPC CRUD (e.g. `update_apparel`) | NPC persistence (name, personality, physique, apparel) |
 | `LocationsModule` | `locations` | `upsert_location`, `update_description`, `rename_location`, `add_note`, `remove_note` | Location persistence (name, description, notes); planned to be augmented with traveling & navigation |
 | `PlayerModule` | `player` | — | Player-relevant state, initialized from the profile |
-| `StoryModule` | `story` | `add_task(contents)`, `check_task(contents)`, `uncheck_task(contents)`, `manage_timeline(contents)` (hidden), `begin_chapter(title)`, `note_events(notes)` (hidden), `replace_events(notes)`, `create_quest(questline, initial_objectives)`, `set_quest_objectives(quest_id, objectives)`, `finalize_quest(quest_id, success)`, `get_quest_objectives(quest_id)` | Story: `timeline` (TODO list of markdown task items `- [ ]`/`- [x]`; the parser tolerates plain `- ` bullets, normalizing them to unchecked items; updates merge — append new items, check off, ignore uncheck/remove; the task tools & legacy `manage_timeline` are `#[tool(hidden)]`/deprecated in favor of the quest book), `summary` (engine-written only), `quests` (the quest book — see below), `chapters` (agent-managed; `begin_chapter` titles & closes the active chapter and opens a fresh untitled one, `note_events` appends bullets (duplicates ignored), `replace_events` fully rewrites the active chapter's notes — all validated by `BulletList`; each chapter carries an engine-generated `summary` produced with the Summarizer model when it is closed) |
+| `StoryModule` | `story` | `add_task(contents)`, `check_task(contents)`, `uncheck_task(contents)`, `manage_timeline(contents)` (hidden), `begin_chapter(title)`, `note_events(notes)` (hidden), `replace_events(notes)`, `create_quest(questline, initial_objectives)`, `set_quest_objectives(quest_id, objectives)`, `finalize_quest(quest_id, success)`, `get_quest_objectives(quest_id)` | Story: `timeline` (TODO list of markdown task items `- [ ]`/`- [x]`; the parser tolerates plain `- ` bullets, normalizing them to unchecked items; updates merge — append new items, check off, ignore uncheck/remove; the task tools & legacy `manage_timeline` are `#[tool(hidden)]`/deprecated in favor of the quest book), `summary` (engine-written only), `quests` (the quest book — see below), `chapters` (agent-managed; `begin_chapter` titles & closes the active chapter and opens a fresh untitled one (rejecting titles already borne by a closed chapter — trimmed & case-insensitive), `note_events` appends bullets (duplicates ignored), `replace_events` fully rewrites the active chapter's notes — all validated by `BulletList`; each chapter carries an engine-generated `summary` produced with the Summarizer model when it is closed) |
 
 `StoryModule::read(&GameState)` returns the GUI-facing `StoryState { summary, chapters, quests }`; `StoryModule::context()` injects "Task List (legacy) / Quest Book / Rolling summary / Chapters (with per-chapter summaries)" into the system prompt. The story premise is injected separately from the session's exposition (`# Story premise` section).
 
