@@ -59,6 +59,7 @@ impl super::IGameplayModule for NpcsModule {
       }
 
       f.titleline(2, "NPCs")?;
+      f.writeline("You can get detailed notes on each NPC with the `npcs--get-notes` tool.")?;
       for (key, npc) in &npcs {
         f.titleline(3, &npc.name)?;
         f.writeline(&format!("Unique ID: {key}"))?;
@@ -77,6 +78,9 @@ impl super::IGameplayModule for NpcsModule {
           f.write("Apparel: ")?;
           f.writeline(&npc.apparel)?;
         }
+
+        let n_notes = npc.notes.split('\n').count();
+        f.writeline(&format!("{n_notes} notes"))?;
       }
 
       Ok(())

@@ -60,6 +60,7 @@ impl super::IGameplayModule for LocationsModule {
       }
 
       f.titleline(2, "Locations")?;
+      f.writeline("You can retrieve detailed notes on a location with the `locations--get-location-notes` tool.")?;
       for (key, location) in &locations {
         f.titleline(3, &location.name)?;
         f.writeline(&format!("Unique ID: {key}"))?;
@@ -68,6 +69,9 @@ impl super::IGameplayModule for LocationsModule {
           f.write("Description: ")?;
           f.writeline(&location.description)?;
         }
+
+        let n_notes = location.notes.split('\n').count();
+        f.writeline(&format!("{n_notes} notes"))?;
       }
 
       Ok(())

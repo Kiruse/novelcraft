@@ -147,6 +147,7 @@ impl super::IGameplayModule for StoryModule {
       let quests = std::mem::take(&mut story.quests);
       if !quests.is_empty() {
         f.titleline(2, "Quest Book")?;
+        f.writeline("You can retrieve the exact objectives with the `story--get-quest-objectives` tool.")?;
         for (id, quest) in Self::ordered_quests(quests) {
           match quest.status {
             QuestStatus::Pending => {
@@ -187,6 +188,7 @@ impl super::IGameplayModule for StoryModule {
 
       if !story.chapters.is_empty() {
         f.titleline(2, "Chapters")?;
+        f.writeline("You can get detailed notes on a chapter with the `story--get-chapter-notes` tool.")?;
         for (i, chapter) in story.chapters.iter().enumerate() {
           if chapter.title.trim().is_empty() {
             f.writeline(&format!("Chapter {}: current chapter, in progress", i + 1))?;
