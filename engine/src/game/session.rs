@@ -6,7 +6,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use kiruklaw_agent_loop::prompt::empty_headers;
 use kiruklaw_agent_loop::{
-  Conversation, ConversationMessage, OpenAiCompatible, prompt as llm_prompt,
+  ConversationMessage, OpenAiCompatible, OpenAiMessage, OpenAiRole, prompt as llm_prompt,
 };
 use log::warn;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -23,6 +23,16 @@ use crate::game::turns::TurnV2;
 use crate::util::fs::{deserialize, serialize};
 use crate::util::{IntoKeypath, deserialize_timestamp, collect_owned_keypath, serialize_timestamp};
 use crate::util::prompting::{PromptFormatter, PromptifyResult};
+
+/// Per-turn system message injected immediately before the latest user
+/// prompt, nudging the DM agent to document the turn via its tools. This is
+/// the project's USP — relevant events must not go unrecorded just because
+/// the persona prompt is far back in the context.
+const TOOL_REMINDER: &str = "# Tool Reminder
+DO NOT FORGET to track changes to the story through your tools!
+DO NOT FORGET to check objectives & notes for the sake of accuracy & progression!
+BE SURE to manage your NPCs and keep track of plot events in the chapters and quests.
+BE EAGER with your tool calls! We rather store too much data than too little.";
 
 /// The complete persisted state of a session, stored as a single file
 /// (`{sessionsDir}/{id}.json`): session metadata, the gamestate snapshot
@@ -469,10 +479,6 @@ impl SessionV2 {
     }
   }
 
-  pub(crate) fn conversation(&self) -> Conversation {
-    TurnV2::to_conversation(&self.turns)
-  }
-
   fn deserialize_version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
     let version = u8::deserialize(deserializer)?;
     if version != Self::VERSION {
@@ -480,6 +486,147 @@ impl SessionV2 {
     }
     Ok(version)
   }
+}
+
+/// In-memory type forming the bridge between NovelCraft's [TurnV2] and
+/// the [OpenAiMessage] stream the agent loop's driver serves per request.
+///
+/// The conversation is laid out for provider prompt caching: the stable
+/// prefix (system prompt, rolling summary, retained history) never changes
+/// during a run, while the frequently re-rendered gameplay module contexts
+/// trail the conversation as the last message — refreshing them only
+/// invalidates the volatile suffix.
+#[derive(Debug, Clone, Default)]
+pub struct SessionMessages {
+  /// Cached messages for efficiency.
+  messages: Vec<SessionMessage>,
+  responses: Vec<ConversationMessage>,
+}
+
+impl SessionMessages {
+  /// Create a snapshot of the given session conversation for use in
+  /// [crate::game::engine::NovelCraftEngine::run_agent_loop].
+  pub fn new(session: &SessionV2) -> Self {
+    Self {
+      messages: Self::build_cache(&session.turns),
+      ..Default::default()
+    }
+  }
+
+  /// Override this conversation's system prompt reserved for rarely
+  /// changing session-specific information. The first call inserts the
+  /// prompt at the very front — a leading rolling-summary system message
+  /// from the retained history is shifted, not replaced; later calls
+  /// (context re-renders mid-run) update the inserted message in place.
+  pub fn set_system_prompt(&mut self, content: impl Into<String>) {
+    if let Some(msg) = self.messages
+      .iter_mut()
+      .find(|msg| matches!(msg.tag, Some(SessionMessageTag::System)))
+    {
+      msg.content = content.into();
+    } else {
+      self.messages.insert(0, ConversationMessage::system(content.into()).into());
+      self.messages[0].tag = Some(SessionMessageTag::System);
+    }
+  }
+
+  /// Override this conversation's gameplay context message reserved
+  /// for relatively frequently changing session-specific information. The
+  /// message trails the conversation — after the latest user prompt and
+  /// any agent responses — so refreshing it never invalidates the cached
+  /// prefix.
+  pub fn set_context(&mut self, context: &str) {
+    let content = format!("{context}\n\n{TOOL_REMINDER}");
+    if let Some(msg) = self.messages
+      .iter_mut()
+      .find(|msg| matches!(msg.tag, Some(SessionMessageTag::Context)))
+    {
+      msg.content = content;
+    } else {
+      let msg = OpenAiMessage {
+        role: OpenAiRole::System,
+        content,
+        tag: Some(SessionMessageTag::Context),
+        ..Default::default()
+      };
+      if let Some(idx) = self.messages
+        .iter()
+        .rposition(|msg| matches!(msg.role, OpenAiRole::User))
+      {
+        self.messages.insert(idx, msg);
+      } else {
+        self.messages.push(msg)
+      }
+    }
+  }
+
+  /// Consume this `SessionMessages` and return its accumulated agent
+  /// responses (assistant messages and their tool results).
+  pub fn take(self) -> Vec<ConversationMessage> {
+    self.responses
+  }
+
+  /// Push the given agent response (including tool calls) to this
+  /// conversation & cache for later easy retrieval.
+  pub fn push_response(&mut self, response: ConversationMessage) {
+    self.messages.push(response.clone().into());
+    self.responses.push(response);
+  }
+
+  /// Returns the [OpenAiMessage]s contained in this conversation.
+  pub(crate) fn as_slice(&self) -> &[SessionMessage] {
+    &self.messages
+  }
+
+  fn build_cache(turns: &[TurnV2]) -> Vec<SessionMessage> {
+    // TODO: probably make this configurable
+    let retain_offset = turns.len().saturating_sub(5usize);
+
+    // Every turn except the last contains *at least* 1 prompt + 1 response
+    // And since we're generating the last turn's response, we also allocate it
+    let mut msgs = Vec::<SessionMessage>::with_capacity(turns.len() * 2);
+
+    for (turn_number, turn) in turns.into_iter().enumerate() {
+      if let Some(system) = &turn.system {
+        msgs.push(ConversationMessage::system(system.clone()).into());
+      }
+      if let Some(prompt) = &turn.prompt {
+        msgs.push(ConversationMessage::user(prompt.clone()).into());
+      }
+      for response in &turn.responses {
+        let is_retain_tc = turn_number >= retain_offset;
+        if (is_retain_tc && !response.tool_calls.is_empty()) || response.content.is_some() {
+          msgs.push(ConversationMessage::assistant(
+            response.content.clone().unwrap_or_default(),
+            if is_retain_tc {
+              response.tool_calls.clone()
+            } else {
+              vec![]
+            },
+          ).into());
+        }
+
+        if is_retain_tc {
+          msgs.reserve(response.tool_responses.len());
+          for (id, result) in &response.tool_responses {
+            msgs.push(ConversationMessage::tool(id.clone(), result.clone()).into());
+          }
+        }
+      }
+    }
+
+    msgs
+  }
+}
+
+pub(crate) type SessionMessage = OpenAiMessage<SessionMessageTag>;
+
+#[derive(Debug, Clone, Default)]
+pub(crate) enum SessionMessageTag {
+  #[default]
+  None,
+  System,
+  Context,
 }
 
 /// Render the given turns into a text transcript for the summarizer model,
@@ -525,10 +672,10 @@ pub(crate) async fn summarize(
   persona: &str,
   input: &str,
 ) -> Result<String, EngineError> {
-  let (msg, _) = llm_prompt(
+  let (msg, _) = llm_prompt::<SessionMessageTag>(
     model,
     &[],
-    vec![
+    &[
       ConversationMessage::system(persona.to_string()).into(),
       ConversationMessage::user(input.to_string()).into(),
     ],
@@ -836,24 +983,6 @@ mod tests {
     let ctx = session.gamestate.view("story".to_string());
     let response = module.handle(ctx, tool, args.to_string()).await;
     assert!(!response.starts_with("Error:"), "tool {tool} failed: {response}");
-  }
-
-  #[test]
-  fn conversation_from_turns() {
-    let mut session = SessionV2::default();
-    session.turns = vec![TurnV2 {
-      prompt: Some("hello".to_string()),
-      responses: vec![super::super::turns::AgentResponse {
-        content: Some("hi there".to_string()),
-        ..Default::default()
-      }],
-      ..Default::default()
-    }];
-
-    let conv = session.conversation();
-    assert_eq!(conv.messages.len(), 2);
-    assert!(matches!(&conv.messages[0], ConversationMessage::User { content } if content == "hello"));
-    assert!(matches!(&conv.messages[1], ConversationMessage::Assistant { content, .. } if content == "hi there"));
   }
 
   async fn gamestate_snapshot(session: &SessionV2) -> Snapshot {

@@ -1,12 +1,11 @@
 use std::borrow::Cow;
-use std::cell::UnsafeCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
 
 use itertools::Itertools;
-use kiruklaw_agent_loop::{AgentLoop, AgentLoopDriver, AgentMessageChunk, Conversation, ConversationMessage, OpenAiCompatible, OpenAiRole, Toolset};
+use kiruklaw_agent_loop::{AgentLoop, AgentLoopDriver, AgentMessageChunk, ConversationMessage, OpenAiCompatible, OpenAiRole, Toolset};
 use kiruklaw_agent_loop::openai::OpenAiReasoningConfig;
 use kiruklaw_agent_loop::prompt::AgentLoopResponse;
 use log::{info, warn};
@@ -18,21 +17,11 @@ use crate::config::{ModelConfig, ModelPurpose, NovelCraftConfig, ConfigProvider}
 use crate::error::EngineError;
 use crate::game::module::story::{StoryModule, StoryState};
 use crate::game::profile::ProfileV1;
-use crate::game::session::SessionV2;
+use crate::game::session::{SessionMessage, SessionMessageTag, SessionMessages, SessionV2};
 use crate::game::state::{GameState, GameStateView};
 use crate::game::turns::{TurnUsage, TurnV2};
 use crate::util::{CowExt, IntoKeypath, Keypath, generate_run_id};
 use crate::util::prompting::{PromptFormatter, Promptify};
-
-/// Per-turn system message injected immediately before the latest user
-/// prompt, nudging the DM agent to document the turn via its tools. This is
-/// the project's USP — relevant events must not go unrecorded just because
-/// the persona prompt is far back in the context.
-const TOOL_REMINDER: &str = "# Turn reminder
-DO NOT FORGET to track changes to the story through your tools!
-BE SURE to manage your NPCs and keep track of plot events in the chapters and timeline.
-BE EAGER with your tool calls! We rather store too much data than too little.
-The moment you assign an NPC a name, consider them important enough to track.";
 
 pub struct NovelCraftEngine<C: ConfigProvider + ModelProvider> {
   /// NovelCraft game engine config which also provides [OpenAiCompatible]
@@ -177,16 +166,6 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     Ok(session)
   }
 
-  /// Produces the entire conversation for the agent, including the system
-  /// prompt & context.
-  fn conversation(&self, modids: &[Cow<'_, str>]) -> Result<Conversation, EngineError> {
-    let mut conv = Conversation::default();
-    conv.push(self.system_prompt_msg(modids)?);
-    conv.extend(self.session()?.conversation());
-    inject_tool_reminder(&mut conv);
-    Ok(conv)
-  }
-
   /// Get a retained turn by its window-relative index, if any.
   pub fn turn(&self, index: usize) -> Option<TurnV2> {
     self.session.as_ref()?.try_turn(index).cloned()
@@ -293,22 +272,15 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
   }
 
   /// The effective prompt the DM agent loop sees on its next run, rendered
-  /// for display: the system message (persona, story premise, gameplay
-  /// module contexts, player profile) followed by the retained conversation
-  /// history.
+  /// for display: the system message (persona, story premise, player
+  /// profile), the retained conversation history and the trailing gameplay
+  /// module contexts — mirroring what the loop actually serves.
   pub async fn effective_prompt(&mut self) -> Result<String, EngineError> {
-    let modids = self.module_ids();
-    let modids = modids.into_keypath();
-    self.refresh_module_context_cache(&modids).await?;
-
-    let mut msgs = self.conversation(&modids)?.as_openai_msgs();
-
-    if let Some(agent_loop) = &self.agent_loop {
-      msgs = agent_loop.strip_tool_history(msgs);
-    }
+    self.session()?;
+    let msgs = self.assemble_messages().await?;
 
     let mut out = String::new();
-    for msg in msgs {
+    for msg in msgs.as_slice() {
       match msg.role {
         OpenAiRole::System => {
           out.push_str("[system]\n");
@@ -330,7 +302,7 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
         OpenAiRole::Tool => {
           out.push_str(&format!(
             "\n\n[tool response {}]\n{}",
-            msg.tool_call_id.unwrap_or_default(),
+            msg.tool_call_id.as_deref().unwrap_or_default(),
             msg.content,
           ));
         }
@@ -356,22 +328,15 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     content: String,
     sender: Sender<AgentMessageChunk>,
   ) -> Result<(), EngineError> {
-    let modids = self.module_ids();
-    let modids = modids.into_keypath();
-
-    self.refresh_module_context_cache(&modids).await?;
-
     self.session_mut()?.push_turn(TurnV2 {
       prompt: Some(content),
       ..Default::default()
     }).await?;
 
-    let conv = self.conversation(&modids)?;
-    let prev_msg_len = conv.messages.len();
-    let (conv, response) = self.run_agent_loop(conv, sender).await?;
+    let (responses, response) = self.run_agent_loop(sender).await?;
 
     self.session_mut()?.update_turn(|mut turn| {
-      turn.assimilate(&conv.messages[prev_msg_len..])?;
+      turn.assimilate(&responses)?;
       turn.usage = Some(TurnUsage {
         input_tokens: response.last_step.input_tokens,
         output_tokens: response.usage.output_tokens,
@@ -390,11 +355,6 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     instruct: String,
     sender: Sender<AgentMessageChunk>,
   ) -> Result<(), EngineError> {
-    let modids = self.module_ids();
-    let modids = modids.into_keypath();
-
-    self.refresh_module_context_cache(&modids).await?;
-
     self.session_mut()?.update_turn(move |mut turn| {
       if let Some(system) = turn.system {
         turn.system = Some(format!("{}\n{}", system, instruct));
@@ -405,12 +365,10 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
       Ok(turn)
     }).await?;
 
-    let conv = self.conversation(&modids)?;
-    let prev_msg_len = conv.messages.len();
-    let (conv, response) = self.run_agent_loop(conv, sender).await?;
+    let (responses, response) = self.run_agent_loop(sender).await?;
 
     self.session_mut()?.update_turn(|mut turn| {
-      turn.assimilate(&conv.messages[prev_msg_len..])?;
+      turn.assimilate(&responses)?;
       turn.usage = Some(TurnUsage {
         input_tokens: response.last_step.input_tokens,
         output_tokens: response.usage.output_tokens,
@@ -423,25 +381,26 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     Ok(())
   }
 
-  /// Run the DM agent loop against the given conversation, streaming chunks
-  /// to `sender`. Returns the loop-updated conversation — assimilated into
-  /// the last turn by the callers — and the loop's usage response.
+  /// Run the DM agent loop against the assembled session messages,
+  /// streaming chunks to `sender`. Returns the loop's accumulated
+  /// responses — assistant messages and their tool results, assimilated
+  /// into the last turn by the callers — and the loop's usage response.
   async fn run_agent_loop(
     &mut self,
-    conv: Conversation,
     sender: Sender<AgentMessageChunk>,
-  ) -> Result<(Conversation, AgentLoopResponse), EngineError> {
+  ) -> Result<(Vec<ConversationMessage>, AgentLoopResponse), EngineError> {
     let gamestate = self.gamestate()?;
+    let msgs = self.assemble_messages().await?;
 
     let mut agent_loop = self.agent_loop
       .take()
       .expect("agent loop is built whenever a session is set");
 
-    let mut driver = RunDriver::new(self, gamestate, conv, sender);
+    let mut driver = RunDriver::new(self, gamestate, msgs, sender);
     let response = agent_loop.run(&mut driver).await;
-    let conversation = driver.into_conversation();
+    let responses = driver.into_responses();
     self.agent_loop = Some(agent_loop);
-    Ok((conversation, response?))
+    Ok((responses, response?))
   }
 
   /// Fork this session from the given retained turn index, deleting all
@@ -561,7 +520,10 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
     Ok(refreshed)
   }
 
-  fn system_prompt_msg(&self, modids: &[Cow<'_, str>]) -> Result<ConversationMessage, EngineError> {
+  /// Construct the leading system prompt consisting of DM persona,
+  /// Creative Direction, Story Premise & Player Character Profile. Gameplay
+  /// module contexts shall be added separately for the sake of token caching.
+  fn system_prompt_msg(&self) -> Result<String, EngineError> {
     let mut f = PromptFormatter::new();
 
     f.writeline(self.get_base_config().system_prompt_or_default())?;
@@ -578,6 +540,21 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
       f.write(&exposition)?;
     }
 
+    if let Some(profile) = self.profile() {
+      f.titleline(1, "Player character profile")?;
+      profile.promptify(&mut f)?;
+    }
+
+    Ok(f.finish())
+  }
+
+  /// Construct the gameplay module context system message. It trails the
+  /// conversation — after the latest user prompt and any agent responses —
+  /// so the frequently re-rendered contexts never invalidate the cached
+  /// prefix.
+  fn gameplay_context_msg(&self, modids: &[Cow<'_, str>]) -> Result<String, EngineError> {
+    let mut f = PromptFormatter::new();
+
     if !modids.is_empty() {
       f.titleline(1, "Gameplay module contexts")?;
       for modid in modids {
@@ -589,12 +566,25 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
       }
     }
 
-    if let Some(profile) = self.profile() {
-      f.titleline(1, "Player character profile")?;
-      profile.promptify(&mut f)?;
-    }
+    Ok(f.finish())
+  }
 
-    Ok(ConversationMessage::System { content: f.finish() })
+  /// Assemble the [SessionMessages] for the next agent run: the cached
+  /// conversation history topped by the system prompt, the tool reminder
+  /// ahead of the latest user prompt and the gameplay module contexts as
+  /// the trailing system message.
+  async fn assemble_messages(&mut self) -> Result<SessionMessages, EngineError> {
+    let modids = self.module_ids();
+    let modids = modids.into_keypath();
+    self.refresh_module_context_cache(&modids).await?;
+
+    let mut msgs = self.session
+      .as_ref()
+      .map(SessionMessages::new)
+      .unwrap_or_default();
+    msgs.set_system_prompt(self.system_prompt_msg()?);
+    msgs.set_context(self.gameplay_context_msg(&modids)?.as_str());
+    Ok(msgs)
   }
 
   fn module_ids(&self) -> Vec<String> {
@@ -613,14 +603,14 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
   }
 }
 
-/// Per-run driver handed to [`AgentLoop::run`]: owns the conversation,
-/// streams chunks to the caller's channel, resolves tool contexts against
-/// the session's gamestate, rebuilds the module contexts between iterations
-/// and attaches the NovelCraft API headers to every request.
+/// Per-run driver handed to [`AgentLoop::run`]: owns the assembled session
+/// messages, streams chunks to the caller's channel, resolves tool contexts
+/// against the session's gamestate, re-renders the module contexts between
+/// iterations and attaches the NovelCraft API headers to every request.
 struct RunDriver<'a, C: ConfigProvider + ModelProvider> {
   engine: &'a mut NovelCraftEngine<C>,
   gamestate: GameState,
-  conversation: UnsafeCell<Conversation>,
+  msgs: SessionMessages,
   sender: Sender<AgentMessageChunk>,
   /// Freshly generated [AgentLoop::run] session ID (`x-chat-session`).
   run_id: String,
@@ -630,38 +620,35 @@ impl<'a, C: ConfigProvider + ModelProvider> RunDriver<'a, C> {
   fn new(
     engine: &'a mut NovelCraftEngine<C>,
     gamestate: GameState,
-    conversation: Conversation,
+    msgs: SessionMessages,
     sender: Sender<AgentMessageChunk>,
   ) -> Self {
     Self {
       engine,
       gamestate,
-      conversation: UnsafeCell::new(conversation),
+      msgs,
       sender,
       run_id: generate_run_id(),
     }
   }
 
-  /// Take the loop-updated conversation back out of the driver.
-  fn into_conversation(self) -> Conversation {
-    self.conversation.into_inner()
+  /// Take the loop-updated agent responses back out of the driver.
+  fn into_responses(self) -> Vec<ConversationMessage> {
+    self.msgs.take()
   }
 }
 
-impl<C: ConfigProvider + ModelProvider> AgentLoopDriver<GameStateView> for RunDriver<'_, C> {
+impl<C: ConfigProvider + ModelProvider> AgentLoopDriver<GameStateView, SessionMessageTag> for RunDriver<'_, C> {
   /// Re-render the module contexts of any dirty module — e.g. one mutated
-  /// by the previous iteration's tool calls — and rebuild the system prompt
-  /// so the agent sees its own latest tool effects. No-op when nothing is
-  /// dirty (the initial contexts were rendered by [NovelCraftEngine::prompt]
-  /// before the loop started).
+  /// by the previous iteration's tool calls — and append the refreshed
+  /// context message. No-op when nothing is dirty (the initial contexts
+  /// were rendered by [NovelCraftEngine::assemble_messages] before the loop
+  /// started).
   async fn begin_iteration(&mut self, _step: u8) -> anyhow::Result<()> {
     let modids = self.engine.module_ids();
     let modids = modids.into_keypath();
     if self.engine.refresh_module_context_cache(&modids).await? {
-      let system = self.engine.system_prompt_msg(&modids)?;
-      // The conversation always opens with the system prompt built by
-      // [NovelCraftEngine::conversation].
-      self.conversation_mut().messages[0] = system;
+      self.msgs.set_context(self.engine.gameplay_context_msg(&modids)?.as_str());
     }
     Ok(())
   }
@@ -670,11 +657,8 @@ impl<C: ConfigProvider + ModelProvider> AgentLoopDriver<GameStateView> for RunDr
     self.engine.config.get_model(ModelPurpose::DungeonMaster)
   }
 
-  fn conversation_mut(&self) -> &mut Conversation {
-    // SAFETY: `AgentLoop::run` borrows the conversation transiently, one
-    // statement at a time, never across an await point — the same pattern
-    // kiruklaw's own test driver relies on.
-    unsafe { &mut *self.conversation.get() }
+  fn as_messages(&self) -> &[SessionMessage] {
+    self.msgs.as_slice()
   }
 
   fn tool_context(&self, toolset: &Toolset<GameStateView>, _tool: &str) -> Result<GameStateView, anyhow::Error> {
@@ -683,6 +667,10 @@ impl<C: ConfigProvider + ModelProvider> AgentLoopDriver<GameStateView> for RunDr
 
   async fn handle_chunk(&self, chunk: AgentMessageChunk) -> anyhow::Result<()> {
     self.sender.send(chunk).await.map_err(|err| anyhow::anyhow!(err.to_string()))
+  }
+
+  fn handle_response(&mut self, response: ConversationMessage) {
+    self.msgs.push_response(response);
   }
 
   /// NovelCraft attribution headers: a fresh run ID per [AgentLoop::run]
@@ -747,21 +735,6 @@ impl OpenAiCompatible for EngineModel {
   }
 }
 
-/// Insert [`TOOL_REMINDER`] as a system message immediately before the
-/// latest user prompt (the last `User` message), so the DM is reminded to
-/// document the turn right as it receives the player's input. A conversation
-/// without any user message is left untouched.
-fn inject_tool_reminder(conv: &mut Conversation) {
-  let Some(idx) = conv
-    .messages
-    .iter()
-    .rposition(|msg| matches!(msg, ConversationMessage::User { .. }))
-  else {
-    return;
-  };
-  conv.messages.insert(idx, ConversationMessage::system(TOOL_REMINDER.to_string()));
-}
-
 /// Build a new agent loop. Only needed when `session` changed. When only
 /// `config` changed, prefer calling [NovelCraftConfig::contribute] instead.
 fn build_agent_loop(
@@ -772,7 +745,6 @@ fn build_agent_loop(
   let mut agent_loop = agent_loop.unwrap_or_default();
   config.contribute(Some(&mut agent_loop));
   Some(agent_loop
-    .with_retain_tool_history(Some(5))
     .with_reasoning(Some(OpenAiReasoningConfig {
       effort: Some("medium".to_string()),
       ..Default::default()
@@ -809,53 +781,76 @@ impl ContextUsage {
 mod tests {
   use super::*;
 
-  fn conv(msgs: Vec<ConversationMessage>) -> Conversation {
-    Conversation { messages: msgs }
+  fn session_with_turns(turns: Vec<TurnV2>) -> SessionV2 {
+    let mut session = SessionV2::default();
+    session.turns = turns;
+    session
   }
 
-  fn user(content: &str) -> ConversationMessage {
-    ConversationMessage::user(content.to_string())
-  }
-
-  fn assistant(content: &str) -> ConversationMessage {
-    ConversationMessage::assistant(content.to_string(), Vec::new())
+  fn turn_with_response(prompt: &str, response: &str) -> TurnV2 {
+    let mut turn = TurnV2::default();
+    turn.prompt = Some(prompt.to_string());
+    turn.assimilate(&[ConversationMessage::assistant(response.to_string(), Vec::new())]).unwrap();
+    turn
   }
 
   #[test]
-  fn reminder_precedes_latest_user_prompt() {
-    let mut c = conv(vec![
-      ConversationMessage::system("persona".to_string()),
-      user("first"),
-      assistant("reply"),
-      user("second"),
+  fn reminder_trails_latest_user_prompt() {
+    let session = session_with_turns(vec![
+      turn_with_response("first", "reply"),
+      TurnV2 { prompt: Some("second".to_string()), ..Default::default() },
     ]);
-    inject_tool_reminder(&mut c);
+    let mut msgs = SessionMessages::new(&session);
+    msgs.set_system_prompt("system prompt");
+    msgs.set_context("context"); // reminder rides inside the context message
 
-    assert_eq!(c.messages.len(), 5);
-    assert!(matches!(&c.messages[3], ConversationMessage::System { content } if content.contains("timeline")));
-    assert!(matches!(&c.messages[4], ConversationMessage::User { content } if content == "second"));
+    let msgs = msgs.as_slice();
+    assert_eq!(msgs.len(), 5);
+    assert!(
+      matches!(msgs[3].role, OpenAiRole::System)
+        && msgs[3].content.starts_with("context")
+        && msgs[3].content.contains("# Tool Reminder")
+    );
+    assert!(matches!(msgs[4].role, OpenAiRole::User) && msgs[4].content == "second");
   }
 
   #[test]
-  fn reminder_only_before_last_user_prompt() {
-    let mut c = conv(vec![
-      ConversationMessage::system("persona".to_string()),
-      user("first"),
-      assistant("reply"),
-      user("second"),
+  fn bare_cache_has_no_reminder() {
+    let session = session_with_turns(vec![
+      turn_with_response("first", "reply"),
+      TurnV2 { prompt: Some("second".to_string()), ..Default::default() },
     ]);
-    inject_tool_reminder(&mut c);
-
-    // The first user prompt stays directly followed by the assistant reply.
-    assert!(matches!(&c.messages[1], ConversationMessage::User { content } if content == "first"));
-    assert!(matches!(&c.messages[2], ConversationMessage::Assistant { .. }));
+    let msgs = SessionMessages::new(&session);
+    let msgs = msgs.as_slice();
+    // The first user prompt stays directly followed by the assistant reply;
+    // no reminder is injected until `set_context` is called.
+    assert_eq!(msgs.len(), 3);
+    assert!(matches!(msgs[0].role, OpenAiRole::User) && msgs[0].content == "first");
+    assert!(matches!(msgs[1].role, OpenAiRole::Assistant));
+    assert!(msgs.iter().all(|msg| !msg.content.contains("# Tool Reminder")));
   }
 
   #[test]
-  fn reminder_skips_conversation_without_user_prompts() {
-    let mut c = conv(vec![ConversationMessage::system("persona".to_string())]);
-    inject_tool_reminder(&mut c);
+  fn system_prompt_is_inserted_before_retained_summary() {
+    let mut session = session_with_turns(vec![
+      TurnV2 { prompt: Some("hello".to_string()), ..Default::default() },
+    ]);
+    session.turns.insert(0, TurnV2 {
+      system: Some("# Rolling summary of recent events\n\nstuff happened".to_string()),
+      ..Default::default()
+    });
 
-    assert_eq!(c.messages.len(), 1);
+    let mut msgs = SessionMessages::new(&session);
+    msgs.set_system_prompt("persona");
+    msgs.set_context("contexts");
+    // Refreshing the context updates the trailing message in place.
+    msgs.set_context("contexts 2");
+
+    let msgs = msgs.as_slice();
+    assert_eq!(msgs.len(), 4);
+    assert!(matches!(msgs[0].role, OpenAiRole::System) && msgs[0].content == "persona");
+    assert!(msgs[1].content.starts_with("# Rolling summary"));
+    assert!(matches!(msgs[2].role, OpenAiRole::System) && msgs[2].content.starts_with("contexts 2"));
+    assert!(matches!(msgs[3].role, OpenAiRole::User) && msgs[3].content == "hello");
   }
 }

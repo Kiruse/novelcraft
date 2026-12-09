@@ -75,6 +75,8 @@ while let Some(chunk) = rx.recv().await {
 }
 ```
 
+The per-run driver serves a `SessionMessages` cache (`engine/src/game/session.rs`) laid out for provider prompt caching: message 0 carries the rarely changing system prompt (persona, creative direction, story premise, player profile), followed by the retained history (with the tool reminder right before the latest user prompt), and the frequently re-rendered gameplay module contexts as the trailing system message — a mid-run context refresh only invalidates the volatile suffix. Tool traffic is retained for all but the last 5 turns of the history.
+
 Memory compression additionally uses a one-shot `kiruklaw_agent_loop::prompt` call (no agent loop, no tools) with the `Summarizer` model and `SUMMARIZER_PERSONA` (`engine/src/game/module/story.rs`).
 
 ### Data Persistence

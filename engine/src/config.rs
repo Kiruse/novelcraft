@@ -48,8 +48,6 @@ pub trait ConfigProvider {
   fn contribute(&self, agent_loop: Option<&mut AgentLoop<GameStateView>>) {
     let Some(agent_loop) = agent_loop else { return };
     agent_loop.max_steps = self.get_config().max_agent_steps_or_default();
-    agent_loop.persona =
-      Some(self.get_config().system_prompt_or_default().to_string());
   }
 }
 

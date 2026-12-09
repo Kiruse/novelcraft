@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::EngineError;
 use crate::game::engine::ModelProvider;
 use crate::game::module::{GameStateView, GameplayModuleInitContext};
+use crate::game::session::SessionMessageTag;
 use crate::game::state::{GameState, ModuleState};
 use crate::util::IntoKeypath;
 use crate::util::prompting::{PromptFormatter, Promptify, PromptifyResult};
@@ -33,10 +34,10 @@ impl super::IGameplayModule for PlayerModule {
         let mut fields = profile.fields.clone();
         let model = model.get_model(crate::config::ModelPurpose::Suggestions);
         fields.insert("Name".to_string(), profile.name.clone());
-        let (msg, _) = prompt(
+        let (msg, _) = prompt::<SessionMessageTag>(
           &model,
           &[],
-          vec![
+          &[
             ConversationMessage::system("Following is the user's RPG character profile. Please extract the player character's apparel as a short, comma-separated list.".to_string()).into(),
             ConversationMessage::user(fields.to_prompt()?).into(),
           ],

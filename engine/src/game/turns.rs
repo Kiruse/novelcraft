@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use kiruklaw_agent_loop::{Conversation, ConversationMessage, ToolCall};
+use kiruklaw_agent_loop::{ConversationMessage, ToolCall};
 use serde::{Deserialize, Serialize};
 
 use crate::error::EngineError;
@@ -73,36 +73,6 @@ impl TurnV2 {
 
     self.responses = result;
     Ok(())
-  }
-}
-
-impl TurnV2 {
-  /// Reconstruct the agent-loop conversation from the given retained turns.
-  pub fn to_conversation(turns: &[TurnV2]) -> Conversation {
-    let mut conv = Conversation::default();
-    // We know that we will need AT LEAST turns.len() messages
-    conv.messages.reserve(turns.len());
-    for turn in turns {
-      if let Some(system) = &turn.system {
-        conv.push(ConversationMessage::system(system.clone()));
-      }
-      if let Some(prompt) = &turn.prompt {
-        conv.push(ConversationMessage::user(prompt.clone()));
-      }
-
-      conv.messages.reserve(turn.responses.len());
-      for response in &turn.responses {
-        conv.push(ConversationMessage::assistant(
-          response.content.as_ref().cloned().unwrap_or_default(),
-          response.tool_calls.clone(),
-        ));
-        conv.messages.reserve(response.tool_responses.len());
-        for (id, response) in &response.tool_responses {
-          conv.push(ConversationMessage::tool(id.clone(), response.clone()));
-        }
-      }
-    }
-    conv
   }
 }
 
@@ -184,17 +154,5 @@ mod tests {
     // Default-able fields may be omitted entirely.
     let bare: TurnV2 = serde_json::from_str("{}").unwrap();
     assert_eq!(serde_json::to_string(&bare).unwrap(), "{}");
-  }
-
-  #[test]
-  fn to_conversation_rebuilds_messages() {
-    let mut turn = TurnV2::default();
-    turn.prompt = Some("look around".to_string());
-    turn.assimilate(&[assistant("You are in a tavern.", None)]).unwrap();
-
-    let conv = TurnV2::to_conversation(&[turn]);
-    assert_eq!(conv.messages.len(), 2);
-    assert!(matches!(&conv.messages[0], ConversationMessage::User { content } if content == "look around"));
-    assert!(matches!(&conv.messages[1], ConversationMessage::Assistant { content, .. } if content == "You are in a tavern."));
   }
 }
