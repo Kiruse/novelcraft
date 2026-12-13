@@ -9,7 +9,7 @@ use novelcraft_engine::game::engine::NovelCraftEngine;
 use novelcraft_engine::game::profile::ProfileV1;
 use novelcraft_engine::game::session::SessionV2;
 use novelcraft_engine::AgentMessageChunk;
-use novelcraft_engine::util::Keypath;
+use novelcraft_engine::util::keypath::EditPath;
 use tokio::sync::Mutex;
 
 use crate::api;
@@ -386,12 +386,12 @@ pub async fn module_state_async(modid: String) -> Result<serde_json::Value, Engi
 }
 
 /// Apply a manual gamestate edit from the sidebar: `keypath` is a full
-/// path (first segment = module ID) and `value` the string override — an
-/// empty string removes the field. The edit applies to the live gamestate
+/// [EditPath] (first segment = module ID) and `value` the string override —
+/// an empty string removes the field. The edit applies to the live gamestate
 /// and is recorded on the last turn so replay reproduces it. Toasts on
 /// failure.
 pub async fn edit_module_state_async(
-  keypath: Keypath<'_>,
+  keypath: EditPath,
   value: String,
 ) -> Result<(), EngineError> {
   let res = engine().lock().await.edit_module_state(keypath, value).await;

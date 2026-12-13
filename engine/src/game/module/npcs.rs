@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use crate::error::EngineError;
 use crate::game::module::GameStateView;
 use crate::game::state::GameState;
+use crate::keypath;
 use crate::markdown::BulletList;
-use crate::util::{CowExt, IntoKeypath, next_id};
+use crate::util::{CowExt, next_id};
+use crate::util::keypath::{KeypathPart, KeypathProvider};
 use crate::util::prompting::{PromptFormatter, PromptifyResult};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -138,7 +140,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
     }
 
     let id: Cow<str> = next_id("npc", npcs.keys().map(String::as_str)).into();
-    state.set(&[id.borrowed(), "name".into()], &name).await?;
+    state.set(&keypath!(id.borrowed(), "name"), &name).await?;
     for (field, value) in [
       ("personality", personality),
       ("physique", physique),
@@ -148,7 +150,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
       if value.is_empty() {
         continue;
       }
-      state.set(&[id.borrowed(), field.into()], &value).await?;
+      state.set(&keypath!(id.borrowed(), field), &value).await?;
     }
 
     Ok(format!("Npc {name} added to the story (unique ID: {id})"))
@@ -181,7 +183,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
     }
 
     let descriptor = state
-      .get::<NpcDescriptor>(Self::ID.into(), std::slice::from_ref(&key))
+      .get::<NpcDescriptor>(Self::ID.into(), &keypath!(key.borrowed()))
       .await
       .transpose()?
       .ok_or_else(|| EngineError::not_found(format!("no npc with unique ID {key}")))?;
@@ -205,7 +207,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
           )).into());
         }
       }
-      state.set(&[key.borrowed(), "name".into()], new_name).await?;
+      state.set(&keypath!(key.borrowed(), "name"), new_name).await?;
     }
 
     let mut updates: Vec<(&str, String)> = Vec::new();
@@ -229,7 +231,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
     }
 
     for (field, value) in &updates {
-      state.set(&[key.borrowed(), (*field).into()], value).await?;
+      state.set(&keypath!(key.borrowed(), *field), value).await?;
     }
 
     match (&new_name, updates.is_empty()) {
@@ -265,7 +267,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
     }
 
     let existed = state
-      .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&name))
+      .get::<serde_json::Value>(Self::ID.into(), &keypath!(name.borrowed()))
       .await
       .transpose()?
       .is_some();
@@ -281,7 +283,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
         continue;
       }
       provided = true;
-      state.set(&[name.borrowed(), field.into()], &value).await?;
+      state.set(&keypath!(name.borrowed(), field), &value).await?;
     }
 
     if !provided {
@@ -323,7 +325,6 @@ impl AgentToolset<GameStateView> for NpcsModule {
     }
 
     let keypath = NpcsKeypath::Notes(key.borrowed());
-    let keypath = keypath.into_keypath();
     let existing = state
       .get::<String>(Self::ID.into(), &keypath)
       .await
@@ -359,7 +360,6 @@ impl AgentToolset<GameStateView> for NpcsModule {
     }
 
     let keypath = NpcsKeypath::Notes(key.borrowed());
-    let keypath = keypath.into_keypath();
     let existing = state
       .get::<String>(Self::ID.into(), &keypath)
       .await
@@ -388,8 +388,9 @@ impl AgentToolset<GameStateView> for NpcsModule {
   /// Get the detail notes associated with the NPC identified by the given key.
   /// @key Unique identifier of the NPC.
   async fn get_notes(&self, state: GameStateView, key: String) -> anyhow::Result<String> {
+    let part: KeypathPart<'_> = key.as_str().into();
     let descriptor: NpcDescriptor = state
-      .get(Self::ID.into(), std::slice::from_ref(&key.as_str().into()))
+      .get(Self::ID.into(), &part)
       .await
       .transpose()?
       .ok_or_else(|| anyhow::anyhow!("NPC {key} not found"))?;
@@ -419,14 +420,14 @@ impl AgentToolset<GameStateView> for NpcsModule {
     }
 
     let Some(descriptor) = state
-      .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&old_name))
+      .get::<serde_json::Value>(Self::ID.into(), &keypath!(old_name.borrowed()))
       .await
       .transpose()?
     else {
       return Err(EngineError::not_found(format!("no npc named {old_name}")).into());
     };
     if state
-      .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&new_name))
+      .get::<serde_json::Value>(Self::ID.into(), &keypath!(new_name.borrowed()))
       .await
       .transpose()?
       .is_some()
@@ -434,8 +435,8 @@ impl AgentToolset<GameStateView> for NpcsModule {
       return Err(EngineError::validation(format!("an npc named {new_name} already exists")).into());
     }
 
-    state.set(std::slice::from_ref(&new_name), &descriptor).await?;
-    state.remove(std::slice::from_ref(&old_name)).await?;
+    state.set(&keypath!(new_name.borrowed()), &descriptor).await?;
+    state.remove(&keypath!(old_name.borrowed())).await?;
     Ok(format!("Npc {old_name} renamed to {new_name}."))
   }
 
@@ -450,7 +451,7 @@ impl AgentToolset<GameStateView> for NpcsModule {
     name: String,
     apparel: String,
   ) -> anyhow::Result<String> {
-    state.set(&NpcsKeypath::Apparel(name.as_str().into()).into_keypath(), &apparel).await?;
+    state.set(&NpcsKeypath::Apparel(name.as_str().into()), &apparel).await?;
     Ok(format!("Apparel of {name} successfully updated."))
   }
 }
@@ -487,13 +488,13 @@ enum NpcsKeypath<'a> {
   Notes(Cow<'a, str>),
 }
 
-impl<'a> IntoKeypath for NpcsKeypath<'a> {
-  fn iter_keypath(&self) -> impl Iterator<Item = Cow<'_, str>> {
+impl<'a> KeypathProvider for NpcsKeypath<'a> {
+  fn keypath(&self) -> impl Iterator<Item = KeypathPart<'_>> {
     let mut i = 0usize;
     std::iter::from_fn(move || {
       let ret = match (self, i) {
         (Self::Apparel(name), 0) |
-        (Self::Notes(name), 0) => Some(name.borrowed()),
+        (Self::Notes(name), 0) => Some(name.borrowed().into()),
         (Self::Apparel(_), 1) => Some("apparel".into()),
         (Self::Notes(_), 1) => Some("notes".into()),
         _ => None,
@@ -508,6 +509,7 @@ impl<'a> IntoKeypath for NpcsKeypath<'a> {
 mod tests {
   use super::*;
   use crate::game::module::IGameplayModule;
+  use crate::util::keypath::EditPath;
   use crate::game::state::GameState;
 
   fn state() -> GameState {
@@ -876,7 +878,7 @@ mod tests {
       .unwrap();
     // An off-registry detail (e.g. from a manual sidebar edit) must survive updates:
     view
-      .apply_edit(&["npc-1".into(), "mood".into()], "curious")
+      .apply_edit(EditPath::from_legacy(vec!["npc-1", "mood"]), "curious")
       .await
       .unwrap();
 
@@ -919,7 +921,7 @@ mod tests {
 
     // Off-registry details survive:
     let mood = view
-      .get::<String>(NpcsModule::ID.into(), &["npc-1".into(), "mood".into()])
+      .get::<String>(NpcsModule::ID.into(), EditPath::from_legacy(vec!["npc-1", "mood"]))
       .await
       .transpose()
       .unwrap();

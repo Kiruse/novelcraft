@@ -8,8 +8,10 @@ use crate::error::EngineError;
 use crate::game::module::GameStateView;
 use crate::game::module::npcs::normalize_notes;
 use crate::game::state::GameState;
+use crate::keypath;
 use crate::markdown::BulletList;
-use crate::util::{CowExt, IntoKeypath, next_id};
+use crate::util::{CowExt, next_id};
+use crate::util::keypath::{KeypathPart, KeypathProvider};
 use crate::util::prompting::{PromptFormatter, PromptifyResult};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -111,10 +113,10 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     let id: Cow<str> = next_id("loc", locations.keys().map(String::as_str)).into();
-    state.set(&[id.borrowed(), "name".into()], &name).await?;
+    state.set(&keypath!(id.borrowed(), "name"), &name).await?;
     let description = description.trim();
     if !description.is_empty() {
-      state.set(&[id.borrowed(), "description".into()], &description).await?;
+      state.set(&keypath!(id.borrowed(), "description"), &description).await?;
     }
 
     Ok(format!("Location {name} added to the story (unique ID: {id})"))
@@ -142,7 +144,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     let descriptor = state
-      .get::<LocationDescriptor>(Self::ID.into(), std::slice::from_ref(&key))
+      .get::<LocationDescriptor>(Self::ID.into(), &keypath!(key.borrowed()))
       .await
       .transpose()?
       .ok_or_else(|| EngineError::not_found(format!("no location with unique ID {key}")))?;
@@ -166,7 +168,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
           )).into());
         }
       }
-      state.set(&[key.borrowed(), "name".into()], new_name).await?;
+      state.set(&keypath!(key.borrowed(), "name"), new_name).await?;
     }
 
     let description = description
@@ -180,7 +182,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
       )).into());
     }
     if let Some(description) = &description {
-      state.set(&[key.borrowed(), "description".into()], description).await?;
+      state.set(&keypath!(key.borrowed(), "description"), description).await?;
     }
 
     match (&new_name, description.is_none()) {
@@ -213,7 +215,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
     let description = description.trim();
     if description.is_empty() {
       let existed = state
-        .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&name))
+        .get::<serde_json::Value>(Self::ID.into(), &keypath!(name.borrowed()))
         .await
         .transpose()?
         .is_some();
@@ -226,11 +228,11 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     let existed = state
-      .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&name))
+      .get::<serde_json::Value>(Self::ID.into(), &keypath!(name.borrowed()))
       .await
       .transpose()?
       .is_some();
-    state.set(&[name.borrowed(), "description".into()], &description).await?;
+    state.set(&keypath!(name.borrowed(), "description"), &description).await?;
 
     if existed {
       Ok(format!("Location {name} updated."))
@@ -243,8 +245,9 @@ impl AgentToolset<GameStateView> for LocationsModule {
   /// given key.
   /// @key Unique identifier of the location.
   async fn get_location_notes(&self, state: GameStateView, key: String) -> anyhow::Result<String> {
+    let part: KeypathPart<'_> = key.as_str().into();
     let descriptor: LocationDescriptor = state
-      .get(Self::ID.into(), std::slice::from_ref(&Cow::Borrowed(&key)))
+      .get(Self::ID.into(), &part)
       .await
       .transpose()?
       .ok_or_else(|| anyhow::anyhow!("Location {key} not found"))?;
@@ -273,7 +276,7 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     state
-      .set(&LocationsKeypath::Description(name.borrowed()).into_keypath(), &description)
+      .set(&LocationsKeypath::Description(name.borrowed()), &description)
       .await?;
     Ok(format!("Description of {name} successfully updated."))
   }
@@ -302,7 +305,6 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     let keypath = LocationsKeypath::Notes(key.borrowed());
-    let keypath = keypath.into_keypath();
     let existing = state
       .get::<String>(Self::ID.into(), &keypath)
       .await
@@ -340,7 +342,6 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     let keypath = LocationsKeypath::Notes(key.borrowed());
-    let keypath = keypath.into_keypath();
     let existing = state
       .get::<String>(Self::ID.into(), &keypath)
       .await
@@ -385,14 +386,14 @@ impl AgentToolset<GameStateView> for LocationsModule {
     }
 
     let Some(descriptor) = state
-      .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&old_name))
+      .get::<serde_json::Value>(Self::ID.into(), &keypath!(old_name.borrowed()))
       .await
       .transpose()?
     else {
       return Err(EngineError::not_found(format!("no location named {old_name}")).into());
     };
     if state
-      .get::<serde_json::Value>(Self::ID.into(), std::slice::from_ref(&new_name))
+      .get::<serde_json::Value>(Self::ID.into(), &keypath!(new_name.borrowed()))
       .await
       .transpose()?
       .is_some()
@@ -400,8 +401,8 @@ impl AgentToolset<GameStateView> for LocationsModule {
       return Err(EngineError::validation(format!("a location named {new_name} already exists")).into());
     }
 
-    state.set(std::slice::from_ref(&new_name), &descriptor).await?;
-    state.remove(std::slice::from_ref(&old_name)).await?;
+    state.set(&keypath!(new_name.borrowed()), &descriptor).await?;
+    state.remove(&keypath!(old_name.borrowed())).await?;
     Ok(format!("Location {old_name} renamed to {new_name}."))
   }
 }
@@ -432,13 +433,13 @@ enum LocationsKeypath<'a> {
   Notes(Cow<'a, str>),
 }
 
-impl<'a> IntoKeypath for LocationsKeypath<'a> {
-  fn iter_keypath(&self) -> impl Iterator<Item = Cow<'_, str>> {
+impl<'a> KeypathProvider for LocationsKeypath<'a> {
+  fn keypath(&self) -> impl Iterator<Item = KeypathPart<'_>> {
     let mut i = 0usize;
     std::iter::from_fn(move || {
       let ret = match (self, i) {
         (Self::Description(key), 0) |
-        (Self::Notes(key), 0) => Some(key.borrowed()),
+        (Self::Notes(key), 0) => Some(key.borrowed().into()),
         (Self::Description(_), 1) => Some("description".into()),
         (Self::Notes(_), 1) => Some("notes".into()),
         _ => None,
@@ -453,6 +454,7 @@ impl<'a> IntoKeypath for LocationsKeypath<'a> {
 mod tests {
   use super::*;
   use crate::game::module::IGameplayModule;
+  use crate::util::keypath::EditPath;
   use crate::game::state::GameState;
 
   fn state() -> GameState {
@@ -754,7 +756,7 @@ mod tests {
       .unwrap();
     // An off-registry detail (e.g. from a manual sidebar edit) must survive updates:
     view
-      .apply_edit(&["loc-1".into(), "mood".into()], "eerie")
+      .apply_edit(EditPath::from_legacy(vec!["loc-1", "mood"]), "eerie")
       .await
       .unwrap();
 
@@ -780,7 +782,7 @@ mod tests {
 
     // Off-registry details survive:
     let mood = view
-      .get::<String>(LocationsModule::ID.into(), &["loc-1".into(), "mood".into()])
+      .get::<String>(LocationsModule::ID.into(), EditPath::from_legacy(vec!["loc-1", "mood"]))
       .await
       .transpose()
       .unwrap();

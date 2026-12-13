@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
@@ -9,7 +8,8 @@ use crate::error::EngineError;
 use crate::game::module::GameStateView;
 use crate::game::state::GameState;
 use crate::markdown::{BulletList, TodoItem, TodoList};
-use crate::util::{IntoKeypath, ConsumeUtils, next_id};
+use crate::util::{ConsumeUtils, next_id};
+use crate::util::keypath::{KeypathPart, KeypathProvider};
 use crate::util::prompting::{PromptFormatter, PromptifyError, PromptifyResult};
 
 /// Persona of the one-shot summarizer model used during memory compression.
@@ -41,9 +41,9 @@ impl StoryModule {
     let Some(module) = state.get(Self::ID.into()) else {
       return Ok(Default::default());
     };
-    let summary = module.get::<String>(&StoryKeypath::SummaryDeprecated.into_keypath()).await.transpose()?.unwrap_or_default();
-    let chapters = module.get::<Vec<ChapterV2>>(&StoryKeypath::Chapters.into_keypath()).await.transpose()?.unwrap_or_default();
-    let quests = module.get::<BTreeMap<String, QuestV1>>(&StoryKeypath::Quests.into_keypath()).await.transpose()?.unwrap_or_default();
+    let summary = module.get::<String>(StoryKeypath::SummaryDeprecated).await.transpose()?.unwrap_or_default();
+    let chapters = module.get::<Vec<ChapterV2>>(StoryKeypath::Chapters).await.transpose()?.unwrap_or_default();
+    let quests = module.get::<BTreeMap<String, QuestV1>>(StoryKeypath::Quests).await.transpose()?.unwrap_or_default();
     Ok(StoryState { summary_deprecated: summary, chapters, quests })
   }
 
@@ -51,7 +51,7 @@ impl StoryModule {
   /// state: there is always an active (last) chapter. The active chapter is
   /// untitled until the agent closes it via `begin_chapter`.
   async fn read_chapters(ctx: &GameStateView) -> Result<Vec<ChapterV2>, EngineError> {
-    let mut chapters = ctx.get::<Vec<ChapterV2>>(Self::ID.into(), &StoryKeypath::Chapters.into_keypath())
+    let mut chapters = ctx.get::<Vec<ChapterV2>>(Self::ID.into(), StoryKeypath::Chapters)
       .await
       .transpose()?
       .unwrap_or_default();
@@ -63,7 +63,7 @@ impl StoryModule {
 
   /// Read the current timeline from the module state.
   async fn read_tasklist(ctx: &GameStateView) -> Result<TodoList, EngineError> {
-    let existing = ctx.get::<String>(Self::ID.into(), &StoryKeypath::TasksDeprecated.into_keypath())
+    let existing = ctx.get::<String>(Self::ID.into(), StoryKeypath::TasksDeprecated)
       .await
       .transpose()?
       .unwrap_or_default();
@@ -104,7 +104,7 @@ impl StoryModule {
   /// Read the quest book from a tool context view, keyed by the quests'
   /// unique IDs.
   async fn read_quests(ctx: &GameStateView) -> Result<BTreeMap<String, QuestV1>, EngineError> {
-    Ok(ctx.get::<BTreeMap<String, QuestV1>>(Self::ID.into(), &StoryKeypath::Quests.into_keypath())
+    Ok(ctx.get::<BTreeMap<String, QuestV1>>(Self::ID.into(), StoryKeypath::Quests)
       .await
       .transpose()?
       .unwrap_or_default())
@@ -126,85 +126,83 @@ impl StoryModule {
 }
 
 impl super::IGameplayModule for StoryModule {
-  fn context(&self, state: GameState, f: &mut PromptFormatter) -> impl Future<Output = PromptifyResult> {
-    async move {
-      let Some(module) = state.get(Self::ID.into()) else { return Ok(()) };
-      let tasks = module.get::<String>(&StoryKeypath::TasksDeprecated.into_keypath())
-        .await
-        .transpose()
-        .map_err(|err| PromptifyError::generic(err.to_string()))?
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-      let mut story = Self::read(&state).await
-        .map_err(|err| PromptifyError::generic(err.to_string()))?;
+  async fn context(&self, state: GameState, f: &mut PromptFormatter) -> PromptifyResult {
+    let Some(module) = state.get(Self::ID.into()) else { return Ok(()) };
+    let tasks = module.get::<String>(StoryKeypath::TasksDeprecated)
+      .await
+      .transpose()
+      .map_err(|err| PromptifyError::generic(err.to_string()))?
+      .unwrap_or_default()
+      .trim()
+      .to_string();
+    let mut story = Self::read(&state).await
+      .map_err(|err| PromptifyError::generic(err.to_string()))?;
 
-      if !tasks.is_empty() {
-        f.titleline(2, "Task List")?;
-        f.writeline(&tasks)?;
-      }
-
-      let quests = std::mem::take(&mut story.quests);
-      if !quests.is_empty() {
-        f.titleline(2, "Quest Book")?;
-        f.writeline("You can retrieve the exact objectives with the `story--get-quest-objectives` tool.")?;
-        for (id, quest) in Self::ordered_quests(quests) {
-          match quest.status {
-            QuestStatus::Pending => {
-              let n_pending = quest.objectives
-                .iter()
-                .filter(|obj| matches!(obj.status, QuestStatus::Pending))
-                .count();
-              f.writeline(&format!(
-                "[ ] {} (ID: {id}, {} outstanding objectives, {} completed)",
-                quest.title,
-                n_pending,
-                quest.objectives.len() - n_pending,
-              ))?;
-            }
-            QuestStatus::Success => {
-              f.write("[x] ")?;
-              f.write(&quest.title)?;
-              f.write(" (ID: ")?;
-              f.write(&id)?;
-              f.writeline(")")?;
-            }
-            QuestStatus::Failure => {
-              f.write("[ ] ~~")?;
-              f.write(&quest.title)?;
-              f.write(" (ID: ")?;
-              f.write(&id)?;
-              f.write(")")?;
-              f.writeline("~~")?;
-            }
-          }
-        }
-      }
-
-      if !story.summary_deprecated.trim().is_empty() {
-        f.titleline(2, "Rolling summary")?;
-        f.writeline(&story.summary_deprecated)?;
-      }
-
-      if !story.chapters.is_empty() {
-        f.titleline(2, "Chapters")?;
-        f.writeline("You can get detailed notes on a chapter with the `story--get-chapter-notes` tool.")?;
-        for (i, chapter) in story.chapters.iter().enumerate() {
-          if chapter.title.trim().is_empty() {
-            f.writeline(&format!("Chapter {}: current chapter, in progress", i + 1))?;
-            f.writeline("Notes so far:")?;
-            f.writeline(&chapter.notes)?;
-            continue;
-          }
-          f.titleline(3, &format!("Chapter {}: {}", i + 1, chapter.title))?;
-          if !chapter.summary.trim().is_empty() {
-            f.writeline(&chapter.summary)?;
-          }
-        }
-      }
-
-      Ok(())
+    if !tasks.is_empty() {
+      f.titleline(2, "Task List")?;
+      f.writeline(&tasks)?;
     }
+
+    let quests = std::mem::take(&mut story.quests);
+    if !quests.is_empty() {
+      f.titleline(2, "Quest Book")?;
+      f.writeline("You can retrieve the exact objectives with the `story--get-quest-objectives` tool.")?;
+      for (id, quest) in Self::ordered_quests(quests) {
+        match quest.status {
+          QuestStatus::Pending => {
+            let n_pending = quest.objectives
+              .iter()
+              .filter(|obj| matches!(obj.status, QuestStatus::Pending))
+              .count();
+            f.writeline(&format!(
+              "[ ] {} (ID: {id}, {} outstanding objectives, {} completed)",
+              quest.title,
+              n_pending,
+              quest.objectives.len() - n_pending,
+            ))?;
+          }
+          QuestStatus::Success => {
+            f.write("[x] ")?;
+            f.write(&quest.title)?;
+            f.write(" (ID: ")?;
+            f.write(&id)?;
+            f.writeline(")")?;
+          }
+          QuestStatus::Failure => {
+            f.write("[ ] ~~")?;
+            f.write(&quest.title)?;
+            f.write(" (ID: ")?;
+            f.write(&id)?;
+            f.write(")")?;
+            f.writeline("~~")?;
+          }
+        }
+      }
+    }
+
+    if !story.summary_deprecated.trim().is_empty() {
+      f.titleline(2, "Rolling summary")?;
+      f.writeline(&story.summary_deprecated)?;
+    }
+
+    if !story.chapters.is_empty() {
+      f.titleline(2, "Chapters")?;
+      f.writeline("You can get detailed notes on a chapter with the `story--get-chapter-notes` tool.")?;
+      for (i, chapter) in story.chapters.iter().enumerate() {
+        if chapter.title.trim().is_empty() {
+          f.writeline(&format!("Chapter {}: current chapter, in progress", i + 1))?;
+          f.writeline("Notes so far:")?;
+          f.writeline(&chapter.notes)?;
+          continue;
+        }
+        f.titleline(3, &format!("Chapter {}: {}", i + 1, chapter.title))?;
+        if !chapter.summary.trim().is_empty() {
+          f.writeline(&chapter.summary)?;
+        }
+      }
+    }
+
+    Ok(())
   }
 }
 
@@ -219,7 +217,7 @@ impl AgentToolset<GameStateView> for StoryModule {
   /// @deprecated in favor of specialized add/check/uncheck tools, because some LLMs struggle with the semantics.
   #[tool(hidden)]
   async fn manage_timeline(&self, ctx: GameStateView, contents: String) -> anyhow::Result<String> {
-    let keypath = StoryKeypath::TasksDeprecated.into_keypath();
+    let keypath = StoryKeypath::TasksDeprecated;
     let existing = ctx.get::<String>(Self::ID.into(), &keypath)
       .await
       .transpose()?
@@ -254,7 +252,7 @@ impl AgentToolset<GameStateView> for StoryModule {
       return Ok("No new tasks - all are already tracked.".to_string());
     }
 
-    ctx.set(&StoryKeypath::TasksDeprecated.into_keypath(), &list.to_string()).await?;
+    ctx.set(StoryKeypath::TasksDeprecated, &list.to_string()).await?;
     Ok(format!("Added {added} task(s)."))
   }
 
@@ -282,7 +280,7 @@ impl AgentToolset<GameStateView> for StoryModule {
       return Ok("Success - no changes.".to_string());
     }
 
-    ctx.set(&StoryKeypath::TasksDeprecated.into_keypath(), &list.to_string()).await?;
+    ctx.set(StoryKeypath::TasksDeprecated, &list.to_string()).await?;
     Ok(format!("Marked {changed} task(s) as visited."))
   }
 
@@ -311,7 +309,7 @@ impl AgentToolset<GameStateView> for StoryModule {
       return Ok("Success - no changes.".to_string());
     }
 
-    ctx.set(&StoryKeypath::TasksDeprecated.into_keypath(), &list.to_string()).await?;
+    ctx.set(StoryKeypath::TasksDeprecated, &list.to_string()).await?;
     Ok(format!("Marked {changed} task(s) as outstanding again."))
   }
 
@@ -357,7 +355,7 @@ impl AgentToolset<GameStateView> for StoryModule {
 
     let id = next_id("quest", quests.keys().map(String::as_str));
     ctx.set(
-      &StoryKeypath::Quest(id.clone()).into_keypath(),
+      StoryKeypath::Quest(id.clone()),
       &QuestV1 { title: title.clone(), objectives, status: QuestStatus::Pending },
     ).await?;
 
@@ -395,7 +393,7 @@ impl AgentToolset<GameStateView> for StoryModule {
       .collect::<Result<Vec<_>, _>>()
       .map_err(|e| anyhow::anyhow!("Failed to parse quest objectives: {e}"))?;
 
-    ctx.set(&StoryKeypath::Quest(id.clone()).into_keypath(), quest).await?;
+    ctx.set(StoryKeypath::Quest(id.clone()), quest).await?;
     if quest.objectives.is_empty() {
       return Ok(format!("Cleared the objectives of quest {id}."));
     }
@@ -428,7 +426,7 @@ impl AgentToolset<GameStateView> for StoryModule {
     };
     quest.status = if success { QuestStatus::Success } else { QuestStatus::Failure };
 
-    ctx.set(&StoryKeypath::Quest(id.clone()).into_keypath(), quest).await?;
+    ctx.set(StoryKeypath::Quest(id.clone()), quest).await?;
     Ok(format!(
       "Quest \"{}\" ({id}) finalized as {}.",
       quest.title,
@@ -499,7 +497,7 @@ impl AgentToolset<GameStateView> for StoryModule {
     active.title = title;
     chapters.push(ChapterV2::default());
 
-    ctx.set(&StoryKeypath::Chapters.into_keypath(), &chapters).await?;
+    ctx.set(StoryKeypath::Chapters, &chapters).await?;
     Ok("Began a new chapter.".to_string())
   }
 
@@ -520,7 +518,7 @@ impl AgentToolset<GameStateView> for StoryModule {
     let existing = BulletList::parse(&last.notes)?;
     last.notes = existing.merge(&new_list).to_string();
 
-    ctx.set(&StoryKeypath::Chapters.into_keypath(), &chapters).await?;
+    ctx.set(StoryKeypath::Chapters, &chapters).await?;
     Ok("Chapter notes updated.".to_string())
   }
 
@@ -541,7 +539,7 @@ impl AgentToolset<GameStateView> for StoryModule {
     };
     last.notes = new_list.to_string();
 
-    ctx.set(&StoryKeypath::Chapters.into_keypath(), &chapters).await?;
+    ctx.set(StoryKeypath::Chapters, &chapters).await?;
     Ok("Chapter notes replaced.".to_string())
   }
 
@@ -549,7 +547,7 @@ impl AgentToolset<GameStateView> for StoryModule {
   /// overview of what happened during this chapter.
   /// @chapter_number 1-based index of the chapter.
   async fn get_chapter_notes(&self, ctx: GameStateView, chapter_number: usize) -> anyhow::Result<String> {
-    let chapters: Vec<ChapterV2> = ctx.get(Self::ID.into(), &StoryKeypath::Chapters.into_keypath())
+    let chapters: Vec<ChapterV2> = ctx.get(Self::ID.into(), StoryKeypath::Chapters)
       .await
       .ok_or_else(|| anyhow::anyhow!("Chapters missing"))??;
     if chapter_number > chapters.len() {
@@ -716,8 +714,8 @@ pub(crate) enum StoryKeypath {
   Quest(String),
 }
 
-impl IntoKeypath for StoryKeypath {
-  fn iter_keypath(&self) -> impl Iterator<Item = Cow<'_, str>> {
+impl KeypathProvider for StoryKeypath {
+  fn keypath(&self) -> impl Iterator<Item = KeypathPart<'_>> {
     let mut i = 0usize;
     std::iter::from_fn(move || {
       let ret = match (self, i) {
@@ -725,7 +723,7 @@ impl IntoKeypath for StoryKeypath {
         (Self::SummaryDeprecated, 0) => Some("summary".into()),
         (Self::Chapters, 0) => Some("chapters".into()),
         (Self::ChapterSummary(_), 0) => Some("chapters".into()),
-        (Self::ChapterSummary(idx), 1) => Some(idx.to_string().into()),
+        (Self::ChapterSummary(idx), 1) => Some(KeypathPart::Index(*idx)),
         (Self::ChapterSummary(_), 2) => Some("summary".into()),
         (Self::Quests, 0) => Some("quests".into()),
         (Self::Quest(_), 0) => Some("quests".into()),
@@ -772,7 +770,7 @@ mod tests {
     // Uncheck (`intro`) and remove (`the road`) attempts are ignored.
     module.manage_timeline(view.clone(), "[ ] intro".to_string()).await.unwrap();
 
-    let timeline = view.get::<String>(StoryModule::ID.into(), &StoryKeypath::TasksDeprecated.into_keypath())
+    let timeline = view.get::<String>(StoryModule::ID.into(), StoryKeypath::TasksDeprecated)
       .await
       .transpose()
       .unwrap()
@@ -840,7 +838,7 @@ mod tests {
     // The engine (not the agent) writes chapter summaries after closing:
     let mut chapters = StoryModule::read(&state).await.unwrap().chapters;
     chapters[0].summary = "The party met a merchant on the road.".to_string();
-    view.set(&StoryKeypath::Chapters.into_keypath(), &chapters).await.unwrap();
+    view.set(StoryKeypath::Chapters, &chapters).await.unwrap();
 
     let mut f = PromptFormatter::new();
     module.context(state, &mut f).await.unwrap();
@@ -980,7 +978,7 @@ mod tests {
       .await
       .unwrap();
 
-    let timeline = view.get::<String>(StoryModule::ID.into(), &StoryKeypath::TasksDeprecated.into_keypath())
+    let timeline = view.get::<String>(StoryModule::ID.into(), StoryKeypath::TasksDeprecated)
       .await
       .transpose()
       .unwrap()
@@ -997,7 +995,7 @@ mod tests {
     module.add_task(view.clone(), "find a map\nvisit the market".to_string()).await.unwrap();
     module.check_task(view.clone(), "- [x] Find a Map".to_string()).await.unwrap();
 
-    let timeline = view.get::<String>(StoryModule::ID.into(), &StoryKeypath::TasksDeprecated.into_keypath())
+    let timeline = view.get::<String>(StoryModule::ID.into(), StoryKeypath::TasksDeprecated)
       .await
       .transpose()
       .unwrap()
@@ -1025,7 +1023,7 @@ mod tests {
     module.uncheck_task(view.clone(), "- [x] FIND A MAP".to_string()).await.unwrap();
 
     let timeline = state.view(StoryModule::ID.to_string())
-      .get::<String>(StoryModule::ID.into(), &StoryKeypath::TasksDeprecated.into_keypath())
+      .get::<String>(StoryModule::ID.into(), StoryKeypath::TasksDeprecated)
       .await
       .transpose()
       .unwrap()
@@ -1046,7 +1044,7 @@ mod tests {
       assert!(module.check_task(view.clone(), contents.to_string()).await.is_err());
       assert!(module.uncheck_task(view.clone(), contents.to_string()).await.is_err());
     }
-    assert!(view.get::<String>(StoryModule::ID.into(), &StoryKeypath::TasksDeprecated.into_keypath()).await.transpose().unwrap().is_none());
+    assert!(view.get::<String>(StoryModule::ID.into(), StoryKeypath::TasksDeprecated).await.transpose().unwrap().is_none());
   }
 
   #[test]

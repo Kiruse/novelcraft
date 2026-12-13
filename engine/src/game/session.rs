@@ -20,8 +20,9 @@ use crate::game::profile::ProfileV1;
 use crate::game::state::GameState;
 use crate::game::state::Snapshot;
 use crate::game::turns::TurnV2;
+use crate::util::{deserialize_timestamp, serialize_timestamp};
 use crate::util::fs::{deserialize, serialize};
-use crate::util::{IntoKeypath, deserialize_timestamp, collect_owned_keypath, serialize_timestamp};
+use crate::util::keypath::{EditPath, KeypathProvider};
 use crate::util::prompting::{PromptFormatter, PromptifyResult};
 
 /// Per-turn system message injected immediately before the latest user
@@ -373,7 +374,7 @@ impl SessionV2 {
     // Clear legacy summary
     // TODO: remove at v1.0
     if let Some(module) = self.gamestate.get(StoryModule::ID.into()) {
-      module.remove(&StoryKeypath::SummaryDeprecated.into_keypath()).await?;
+      module.remove(StoryKeypath::SummaryDeprecated).await?;
     }
 
     self.turns.drain(..threshold);
@@ -453,8 +454,7 @@ impl SessionV2 {
     let mut recorded = Vec::with_capacity(summaries.len());
     for (index, summary) in summaries {
       let path = StoryKeypath::ChapterSummary(index);
-      let path = path.into_keypath();
-      match view.apply_edit(&path, &summary).await {
+      match view.apply_edit(path, &summary).await {
         Ok(()) => recorded.push((index, summary)),
         Err(err) => warn!("Failed to store chapter {} summary: {err}", index + 1),
       }
@@ -466,12 +466,11 @@ impl SessionV2 {
     if let Err(err) = self.update_turn(|mut turn| {
       for (index, summary) in &recorded {
         let edit_path = StoryKeypath::ChapterSummary(*index);
-        let edit_path = collect_owned_keypath(
-          std::iter::once(StoryModule::ID.into())
-          .chain(edit_path.iter_keypath())
-        );
-        turn.edits.retain(|(p, _)| p != &edit_path);
-        turn.edits.push((edit_path, summary.clone()));
+        let keypath: EditPath = std::iter::once(StoryModule::ID.into())
+          .chain(edit_path.keypath())
+          .collect();
+        turn.edits.retain(|(p, _)| p != &keypath);
+        turn.edits.push((keypath, summary.clone()));
       }
       Ok(turn)
     }).await {
@@ -889,7 +888,7 @@ mod tests {
     let view = session.gamestate.view("story".to_string());
     let mut chapters = StoryModule::read(&session.gamestate).await.unwrap().chapters;
     chapters[0].summary = "done".to_string();
-    view.set(&["chapters".into()], &chapters).await.unwrap();
+    view.set(EditPath::from_legacy(vec!["chapters"]), &chapters).await.unwrap();
     let pending = session.pending_chapter_summaries().await.unwrap();
     assert_eq!(pending.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![1, 2]);
   }
@@ -903,7 +902,7 @@ mod tests {
       notes: "- e\n".to_string(),
       ..Default::default()
     }).collect();
-    view.set(&["chapters".into()], &chapters).await.unwrap();
+    view.set(EditPath::from_legacy(vec!["chapters"]), &chapters).await.unwrap();
 
     let pending = session.pending_chapter_summaries().await.unwrap();
     assert_eq!(pending.len(), SessionV2::MAX_CHAPTER_SUMMARIES_PER_RUN);
@@ -945,12 +944,7 @@ mod tests {
     assert_eq!(
       turn.edits,
       vec![(
-        vec![
-          "story".to_string(),
-          "chapters".to_string(),
-          "0".to_string(),
-          "summary".to_string(),
-        ],
+        EditPath::from_legacy(vec!["story", "chapters", "0", "summary"]),
         "The party met a merchant.".to_string(),
       )]
     );

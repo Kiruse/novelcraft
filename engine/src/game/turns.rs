@@ -4,6 +4,7 @@ use kiruklaw_agent_loop::{ConversationMessage, ToolCall};
 use serde::{Deserialize, Serialize};
 
 use crate::error::EngineError;
+use crate::util::keypath::EditPath;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TurnV2 {
@@ -14,11 +15,14 @@ pub struct TurnV2 {
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub responses: Vec<AgentResponse>,
   /// Manual gamestate edits made by the player from the sidebar while this
-  /// was the last turn. Each pair is a full keypath (first segment = module
-  /// ID) and its string override; an empty string removes the field. Applied
-  /// after the turn's tool calls during [`crate::game::state::GameState::replay`].
+  /// was the last turn. Each pair is a full [EditPath] (first segment =
+  /// module ID) and its string override; an empty string removes the field.
+  /// Serialized in the path's string representation (e.g. `npcs.npc-1.mood`);
+  /// older sessions store decimal-indexed segment lists — both deserialize.
+  /// Applied after the turn's tool calls during
+  /// [`crate::game::state::GameState::replay`].
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
-  pub edits: Vec<(Vec<String>, String)>,
+  pub edits: Vec<(EditPath, String)>,
   /// LLM usage reported by the last completed agent run on this turn.
   /// `input_tokens` is the FULL prompt of the final request — i.e. how
   /// much of the model's context window the conversation filled.
@@ -143,7 +147,7 @@ mod tests {
     let mut turn = TurnV2::default();
     turn.system = Some("Rewrite this.".to_string());
     turn.prompt = Some("look around".to_string());
-    turn.edits = vec![(vec!["story".to_string(), "timeline".to_string()], "- [ ] x".to_string())];
+    turn.edits = vec![(EditPath::from_legacy(vec!["story", "timeline"]), "- [ ] x".to_string())];
     turn.assimilate(&[assistant("You are in a tavern.", None)]).unwrap();
 
     let json = serde_json::to_string(&turn).unwrap();
@@ -154,5 +158,22 @@ mod tests {
     // Default-able fields may be omitted entirely.
     let bare: TurnV2 = serde_json::from_str("{}").unwrap();
     assert_eq!(serde_json::to_string(&bare).unwrap(), "{}");
+  }
+
+  #[test]
+  fn turn_edits_backward_compatible_serde() {
+    use serde_json::json;
+
+    // Newer sessions store edit paths in their string representation...
+    let turn: TurnV2 = serde_json::from_value(json!({
+      "edits": [["npcs.npc-1.mood", "curious"]]
+    })).unwrap();
+    assert_eq!(turn.edits[0].0.to_string(), "npcs.npc-1.mood");
+
+    // ...while older sessions store decimal-indexed segment lists.
+    let turn: TurnV2 = serde_json::from_value(json!({
+      "edits": [[["story", "chapters", "0", "summary"], "done"]]
+    })).unwrap();
+    assert_eq!(turn.edits[0].0.to_string(), "story.chapters[0].summary");
   }
 }

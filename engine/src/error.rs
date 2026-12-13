@@ -38,6 +38,9 @@ pub enum EngineError {
   State(String),
 
   #[error("{0}")]
+  Keypath(#[from] crate::util::keypath::KeypathError),
+
+  #[error("{0}")]
   Internal(String),
 }
 

@@ -20,7 +20,8 @@ use crate::game::profile::ProfileV1;
 use crate::game::session::{SessionMessage, SessionMessageTag, SessionMessages, SessionV2};
 use crate::game::state::{GameState, GameStateView};
 use crate::game::turns::{TurnUsage, TurnV2};
-use crate::util::{CowExt, IntoKeypath, Keypath, generate_run_id};
+use crate::util::generate_run_id;
+use crate::util::keypath::{EditPath, KeypathError, OwnedKeypathPart};
 use crate::util::prompting::{PromptFormatter, Promptify};
 
 pub struct NovelCraftEngine<C: ConfigProvider + ModelProvider> {
@@ -232,25 +233,29 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
   /// The module is marked dirty so its agent-facing context re-renders on
   /// the next prompt.
   /// Apply a manual gamestate edit from the sidebar: `keypath` is a full
-  /// path (first segment = module ID) and `value` the string override; an
-  /// empty string removes the field. The edit applies to the live gamestate
-  /// — which is the LAST page's state — and is recorded on the last
-  /// retained turn (replacing a previous override of the same keypath) so
-  /// replay reproduces it. The GUI only permits edits on the last page.
+  /// Apply a manual gamestate edit from the sidebar: `keypath` is a full
+  /// [EditPath] (first segment = module ID) and `value` the string override;
+  /// an empty string removes the field. The edit applies to the live
+  /// gamestate — which is the LAST page's state — and is recorded on the
+  /// last retained turn (replacing a previous override of the same keypath)
+  /// so replay reproduces it. The GUI only permits edits on the last page.
   pub async fn edit_module_state(
     &mut self,
-    keypath: Keypath<'_>,
+    keypath: EditPath,
     value: String,
   ) -> Result<(), EngineError> {
-    if keypath.is_empty() {
-      return Err(EngineError::input("empty keypath"));
-    }
-    let view = self.gamestate()?.view(keypath[0].clone().into_owned());
-    view.apply_edit(&keypath[1..], &value).await?;
+    let Some((module, path)) = keypath.split_first() else {
+      return Err(KeypathError::Empty.into());
+    };
+    let OwnedKeypathPart::Field(module_id) = module else {
+      return Err(EngineError::input("edit keypath must start with a module ID"));
+    };
+    let view = self.gamestate()?.view(module_id.clone());
+    view.apply_edit(path, &value).await?;
 
     self.session_mut()?.update_turn(|mut turn| {
       turn.edits.retain(|(path, _)| path != &keypath);
-      turn.edits.push((keypath.iter().map(|k| k.clone().into_owned()).collect(), value.clone()));
+      turn.edits.push((keypath.clone(), value.clone()));
       Ok(turn)
     }).await
   }
@@ -504,16 +509,16 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
   /// Refresh the module-context cache: re-render the context of every
   /// module whose state is dirty (or whose context is uncached), marking it
   /// clean. Returns whether any context was re-rendered.
-  async fn refresh_module_context_cache(&mut self, modids: &[Cow<'_, str>]) -> Result<bool, EngineError> {
+  async fn refresh_module_context_cache(&mut self, modids: &[String]) -> Result<bool, EngineError> {
     let gamestate = self.gamestate()?;
     let mut refreshed = false;
     for modid in modids {
-      let dirty = gamestate.mark_clean(modid.borrowed())? ||
-        !self.module_context_cache.contains_key(modid.as_ref());
-      if let Some(module) = self.session()?.module(modid.borrowed()) && dirty {
+      let dirty = gamestate.mark_clean(modid.as_str().into())? ||
+        !self.module_context_cache.contains_key(modid.as_str());
+      if let Some(module) = self.session()?.module(modid.as_str().into()) && dirty {
         let mut f2 = PromptFormatter::new();
         module.context(gamestate.clone(), &mut f2).await?;
-        self.module_context_cache.insert(modid.clone().into_owned(), f2.finish());
+        self.module_context_cache.insert(modid.clone(), f2.finish());
         refreshed = true;
       }
     }
@@ -552,13 +557,13 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
   /// conversation — after the latest user prompt and any agent responses —
   /// so the frequently re-rendered contexts never invalidate the cached
   /// prefix.
-  fn gameplay_context_msg(&self, modids: &[Cow<'_, str>]) -> Result<String, EngineError> {
+  fn gameplay_context_msg(&self, modids: &[String]) -> Result<String, EngineError> {
     let mut f = PromptFormatter::new();
 
     if !modids.is_empty() {
       f.titleline(1, "Gameplay module contexts")?;
       for modid in modids {
-        if let Some(module_context) = self.module_context_cache.get(modid.as_ref())
+        if let Some(module_context) = self.module_context_cache.get(modid.as_str())
           && !module_context.trim().is_empty()
         {
           f.write_reindent(module_context)?;
@@ -575,7 +580,6 @@ impl<C: ConfigProvider + ModelProvider> NovelCraftEngine<C> {
   /// the trailing system message.
   async fn assemble_messages(&mut self) -> Result<SessionMessages, EngineError> {
     let modids = self.module_ids();
-    let modids = modids.into_keypath();
     self.refresh_module_context_cache(&modids).await?;
 
     let mut msgs = self.session
@@ -646,7 +650,6 @@ impl<C: ConfigProvider + ModelProvider> AgentLoopDriver<GameStateView, SessionMe
   /// started).
   async fn begin_iteration(&mut self, _step: u8) -> anyhow::Result<()> {
     let modids = self.engine.module_ids();
-    let modids = modids.into_keypath();
     if self.engine.refresh_module_context_cache(&modids).await? {
       self.msgs.set_context(self.engine.gameplay_context_msg(&modids)?.as_str());
     }

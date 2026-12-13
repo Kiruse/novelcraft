@@ -200,6 +200,12 @@ impl PromptifyError {
   }
 }
 
+impl From<anyhow::Error> for PromptifyError {
+  fn from(value: anyhow::Error) -> Self {
+    Self::Generic(value.to_string())
+  }
+}
+
 impl<T: ?Sized + Promptify> Promptify for &T {
   fn promptify(&self, f: &mut PromptFormatter) -> PromptifyResult {
     (**self).promptify(f)

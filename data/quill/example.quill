@@ -1,0 +1,41 @@
+module dol;
+version 0.1, 0.1;
+
+// Entities are concrete instances of game relevant things belonging to
+// a specific (Arche)Type.
+entity Npc(Bailey) {
+  Name: Bailey
+  Description::
+    The sole caretaker of the orphanage. Permanently stressed. Ruthless.
+    Engages with shady characters but maintains strict order within his
+    orphanage.
+}
+
+entity Weather(Sunny) {
+  Name: Sunny
+
+  // Algorithmic alternative to the `description` field.
+  describe(p) {
+    p.write("Clear skies above.")
+    if Weather.season
+  }
+}
+
+// The archetype defines what can be done with a specific group of entities,
+// including whether or how the AI can create, delete, or alter entities.
+archetype Npc {
+  @custom // Enables the AI to create custom entities of this archetype. By default off.
+  @edit   // Enables the AI to edit predefined entities. By default off.
+
+  // Dynamically defines how an entity of this archetype will be rendered
+  // in the agent's context where `p: Prompt`.
+  ctx(p) {
+    // TODO
+  }
+}
+
+hook init() {
+  // Request a time to start the game, at user's discretion
+  .Time.requestStart("2202/09/21 07:00");
+  .Weather.set(.Weather(Cloudy));
+}

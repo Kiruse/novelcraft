@@ -1,10 +1,14 @@
 use std::borrow::{Borrow, Cow};
+use std::fmt::{Display, Write};
 use std::iter::Peekable;
+use std::num::ParseIntError;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Deserializer, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub mod fs;
+pub mod keypath;
 pub mod prompting;
 pub mod json;
 
@@ -70,30 +74,6 @@ where
   }
 }
 
-pub type Keypath<'a> = &'a[Cow<'a, str>];
-
-pub trait IntoKeypath {
-  /// Iterate over this collection's elements as [Cow::Borrowed] items.
-  fn into_keypath(&self) -> Vec<Cow<'_, str>> {
-    self.iter_keypath().collect()
-  }
-
-  /// Iterator over this collection's elements as [Cow::Borrowed] items.
-  fn iter_keypath(&self) -> impl Iterator<Item = Cow<'_, str>>;
-}
-
-impl IntoKeypath for &[String] {
-  fn iter_keypath(&self) -> impl Iterator<Item = Cow<'_, str>> {
-    self.iter().map(|item| Cow::Borrowed(item.borrow()))
-  }
-}
-
-impl IntoKeypath for Vec<String> {
-  fn iter_keypath(&self) -> impl Iterator<Item = Cow<'_, str>> {
-    self.iter().map(|item| Cow::Borrowed(item.borrow()))
-  }
-}
-
 pub trait ConsumeUtils: Iterator where <Self as Iterator>::Item: Eq + std::fmt::Display {
   /// Consume the next item in this iterator iff it equals `reference`,
   /// otherwise bail.
@@ -122,7 +102,70 @@ impl<I: Iterator> ConsumeUtils for Peekable<I> where I::Item: Eq + std::fmt::Dis
   }
 }
 
-#[inline]
-pub fn collect_owned_keypath<'a>(keypath: impl Iterator<Item = Cow<'a, str>>) -> Vec<String> {
-  keypath.map(|v| v.clone().into_owned()).collect()
+/// Generic semantic version with an optional label, e.g. for release candidates,
+/// beta/alpha releases, or hotfixes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+  pub major: u8,
+  pub minor: u8,
+  pub patch: u16,
+  pub label: Option<String>,
+}
+
+impl Display for Version {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_fmt(format_args!("{}.{}.{}", self.major, self.minor, self.patch))?;
+    if let Some(label) = &self.label {
+      f.write_char('-')?;
+      f.write_str(label)?;
+    }
+    Ok(())
+  }
+}
+
+impl FromStr for Version {
+  type Err = ParseIntError;
+  fn from_str(s: &str) -> Result<Self, Self::Err> {
+    let mut top = s.split('-');
+    let Some(ints) = top.next() else { unreachable!() };
+    let mut ints = ints.split('.');
+
+    let major = ints.next().map(|s| s.parse::<u8>()).transpose()?.unwrap(); // first one always exists
+    let minor = ints.next().map(|s| s.parse::<u8>()).transpose()?.unwrap_or_default();
+    let patch = ints.next().map(|s| s.parse::<u16>()).transpose()?.unwrap_or_default();
+
+    Ok(Version {
+      major,
+      minor,
+      patch,
+      label: top.next().map(str::to_string),
+    })
+  }
+}
+
+impl Serialize for Version {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer
+  {
+    self.to_string().serialize(serializer)
+  }
+}
+
+impl<'de> Deserialize<'de> for Version {
+  fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+  where
+    D: Deserializer<'de>
+  {
+    String::deserialize(deserializer)?
+      .parse()
+      .map_err(|e: <Version as FromStr>::Err| serde::de::Error::custom(e.to_string()))
+  }
+}
+
+#[macro_export]
+macro_rules! v {
+  ($raw:literal) => {
+    $raw.parse::<Version>().expect("Invalid semver $raw")
+  }
 }

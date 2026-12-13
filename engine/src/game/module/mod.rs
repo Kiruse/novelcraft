@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use kiruklaw_agent_loop::{AgentToolset, Toolset};
@@ -13,6 +14,8 @@ pub mod story;
 pub mod npcs;
 pub mod player;
 pub mod locations;
+pub mod quill;
+pub mod time;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GameplayModule {
@@ -32,6 +35,12 @@ pub enum GameplayModule {
   /// Player module manages player-relevant state. Initial state
   /// is populated from profiles + story module.
   Player(player::PlayerModule),
+
+  /// Custom module built from an interpreted Python-like script.
+  Quill(quill::QuillModule),
+
+  /// Standard & configurable time module.
+  Time(time::TimeModule),
 }
 
 impl GameplayModule {
@@ -51,15 +60,19 @@ impl GameplayModule {
       Self::Npcs(module)      => module,
       Self::Locations(module) => module,
       Self::Player(module)    => module,
+      Self::Quill(module)     => module,
+      Self::Time(module)      => module,
     }
   }
 
-  pub fn id(&self) -> &'static str {
+  pub fn id(&self) -> Cow<'_, str> {
     match self {
-      Self::Story(_)     => story::StoryModule::ID,
-      Self::Npcs(_)      => npcs::NpcsModule::ID,
-      Self::Locations(_) => locations::LocationsModule::ID,
-      Self::Player(_)    => player::PlayerModule::ID,
+      Self::Story(_)      => Cow::Borrowed(story::StoryModule::ID),
+      Self::Npcs(_)       => Cow::Borrowed(npcs::NpcsModule::ID),
+      Self::Locations(_)  => Cow::Borrowed(locations::LocationsModule::ID),
+      Self::Player(_)     => Cow::Borrowed(player::PlayerModule::ID),
+      Self::Quill(module) => module.name(),
+      Self::Time(_)       => Cow::Borrowed(time::TimeModule::ID),
     }
   }
 
@@ -74,6 +87,8 @@ impl GameplayModule {
       Self::Npcs(module)      => module.init(ctx, model_provider).await,
       Self::Player(module)    => module.init(ctx, model_provider).await,
       Self::Story(module)     => module.init(ctx, model_provider).await,
+      Self::Quill(module)     => module.init(ctx, model_provider).await,
+      Self::Time(module)      => module.init(ctx, model_provider).await,
     }
   }
 
@@ -88,6 +103,8 @@ impl GameplayModule {
       Self::Npcs(module)      => module.context(state, f).await,
       Self::Locations(module) => module.context(state, f).await,
       Self::Player(module)    => module.context(state, f).await,
+      Self::Quill(module)     => module.context(state, f).await,
+      Self::Time(module)      => module.context(state, f).await,
     }
   }
 
@@ -97,11 +114,13 @@ impl GameplayModule {
       Self::Locations(module) => Box::new(module),
       Self::Player(module)    => Box::new(module),
       Self::Story(module)     => Box::new(module),
+      Self::Quill(module)     => Box::new(module),
+      Self::Time(module)      => Box::new(module),
     })
   }
 }
 
-pub(crate) trait IGameplayModule {
+pub trait IGameplayModule {
   /// Optional module initialization
   #[allow(unused)]
   fn init(
@@ -112,7 +131,11 @@ pub(crate) trait IGameplayModule {
     async { Ok(()) }
   }
 
-  fn context(&self, state: GameState, f: &mut PromptFormatter) -> impl Future<Output = PromptifyResult>;
+  /// Optional module context writer
+  #[allow(unused)]
+  fn context(&self, state: GameState, f: &mut PromptFormatter) -> impl Future<Output = PromptifyResult> {
+    async { Ok(()) }
+  }
 }
 
 #[derive(Debug)]

@@ -7,7 +7,7 @@ use crate::game::engine::ModelProvider;
 use crate::game::module::{GameStateView, GameplayModuleInitContext};
 use crate::game::session::SessionMessageTag;
 use crate::game::state::{GameState, ModuleState};
-use crate::util::IntoKeypath;
+use crate::util::keypath::{KeypathPart, KeypathProvider};
 use crate::util::prompting::{PromptFormatter, Promptify, PromptifyResult};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -19,7 +19,7 @@ pub struct PlayerModule {
 impl PlayerModule {
   #[inline(always)]
   async fn get_opt_field(state: &ModuleState, keypath: PlayerKeypath) -> Option<String> {
-    state.get(&keypath.into_keypath()).await.transpose().unwrap_or_default()
+    state.get(&keypath).await.transpose().unwrap_or_default()
   }
 }
 
@@ -46,7 +46,7 @@ impl super::IGameplayModule for PlayerModule {
           async |_| Ok(()),
         ).await?;
         let ConversationMessage::Assistant { content, .. } = msg else { unreachable!() };
-        ctx.state.set(&PlayerKeypath::Apparel.into_keypath(), &content.trim()).await?;
+        ctx.state.set(&PlayerKeypath::Apparel, &content.trim()).await?;
       }
       Ok(())
     }
@@ -82,8 +82,8 @@ enum PlayerKeypath {
   Apparel,
 }
 
-impl IntoKeypath for PlayerKeypath {
-  fn iter_keypath(&self) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
+impl KeypathProvider for PlayerKeypath {
+  fn keypath(&self) -> impl Iterator<Item = KeypathPart<'_>> {
     match self {
       Self::Apparel => std::iter::once("apparel".into()),
     }
@@ -105,7 +105,7 @@ mod tests {
     let state = state();
     state
       .view(PlayerModule::ID.to_string())
-      .set(&PlayerKeypath::Apparel.into_keypath(), &"iron helmet, wool cloak")
+      .set(&PlayerKeypath::Apparel, &"iron helmet, wool cloak")
       .await
       .unwrap();
 

@@ -1,9 +1,9 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 
 use dioxus::prelude::*;
 use novelcraft_engine::game::profile::ProfileV1;
 use novelcraft_engine::game::turns::TurnV2;
+use novelcraft_engine::util::keypath::EditPath;
 use tw_merge::tw_merge;
 
 use crate::comps::{
@@ -622,11 +622,8 @@ fn Sidebar() -> Element {
                     let mut keypath = vec![commit_id.clone()];
                     keypath.extend(path);
                     spawn(async move {
-                      let keypath: Vec<Cow<str>> = keypath
-                        .iter()
-                        .map(|k| k.as_str().into())
-                        .collect();
-                      let _ = engine::edit_module_state_async(&keypath, value).await;
+                      let keypath = EditPath::from_legacy(keypath);
+                      let _ = engine::edit_module_state_async(keypath, value).await;
                     });
                   });
                   rsx! {
