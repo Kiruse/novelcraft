@@ -6,13 +6,18 @@ name: Deploy web
 #   CLOUDFLARE_ACCOUNT_ID — the Pages project's account ID
 # and a Cloudflare Pages project named after PAGES_PROJECT_NAME below
 # (create once: `wrangler pages project create <name>` or via dashboard).
+# Pushes to `main` deploy to production; other branches (e.g. `dev`)
+# deploy as preview builds at <branch>.<project>.pages.dev.
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 
 env:
   PAGES_PROJECT_NAME: novelcraft
+  # Cloudflare Pages treats the project's production branch (main) as the
+  # production deploy; any other branch name creates a preview deployment.
+  CF_PAGES_BRANCH: ${{ github.ref_name == 'main' && 'main' || github.ref_name }}
 
 jobs:
   deploy:
@@ -56,4 +61,4 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy target/dx/novelcraft/release/web/public --project-name=${{ env.PAGES_PROJECT_NAME }} --branch=main --commit-dirty=true
+          command: pages deploy target/dx/novelcraft/release/web/public --project-name=${{ env.PAGES_PROJECT_NAME }} --branch=${{ env.CF_PAGES_BRANCH }} --commit-dirty=true
